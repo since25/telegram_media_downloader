@@ -37,6 +37,11 @@ class TransferProgressTracker:
             self._downloaded_size[key] = downloaded_size
             self._last_progress_at[key] = self._clock()
 
+    def touch(self, key: TransferKey) -> None:
+        """只刷新心跳时间、不改字节数；用于全局暂停等待期间，避免被看门狗误判卡死。"""
+        if key in self._last_progress_at:
+            self._last_progress_at[key] = self._clock()
+
     def downloaded_size(self, key: TransferKey) -> int:
         return self._downloaded_size.get(key, 0)
 

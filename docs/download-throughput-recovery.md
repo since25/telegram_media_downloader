@@ -324,3 +324,50 @@ for r in db.execute("""
     print(r)
 EOF
 ```
+
+# 文件完成路径不再全量回写（2026-11-17）
+
+## 背景
+
+入队路径的平方级回写修好后，完成路径还留着同一个问题：每个文件跑完生命周期后
+都会调用 `snapshot_node(node)`，而它会把 `node.download_status` 里的**全部**文件
+逐个 `upsert_file` 一遍（每次都克隆整个任务并写一次 SQLite）。单个文件完成的
+开销随任务规模线性增长，整个任务退化成 O(N²)；实测 N=1000 时单次完成要 1.8 秒。
+任务结束时 `remove_active_task_node` 还会在事件循环线程上再同步全量回写一次。
+
+## 修复内容
+
+| 位置 | 改动 |
+| --- | --- |
+| `module/task_state.py` | `snapshot_node(..., sync_files=True)` 只回写库里状态与 node 不一致的文件；node 上的 `Downloading` 与库里的 `QUEUED` 视为一致 |
+| `module/task_state.py` | 新增 `TaskStateStore.refresh_task_counts()`：按文件状态重算计数，只写任务行；全量模式最后调用一次，保证计数与逐个回写时一致 |
+
+为什么不直接改成 `sync_files=False`：入口层（`download_entry.py`）有几条路径
+只把终态记在 node 上、不走文件级转换（取消息失败、入队失败、过滤跳过），
+以及 `run_file_lifecycle` 里 message 为空时写的 `download_status[0]`。
+这些文件只能靠快照里的同步落库，保留"只补差异"的同步既不丢终态，
+又让已经由自己生命周期写过的文件不再重复写。
+
+## 契约与测试
+
+`tests/module/test_download_completion_cost.py`：
+
+- `test_file_completion_cost_does_not_grow_with_task_size` — 一个文件完成只产生
+  它自己的 2 次文件级写入（DOWNLOADING、DOWNLOADED），任务里有 5 个还是 500 个
+  文件都一样。这是防止完成路径退化回平方级的硬契约。
+- `test_file_completion_does_not_rewrite_queued_files` — 整批入队后完成一个文件，
+  不会把 500 个排队文件改写成"下载中"。
+- `test_task_end_does_not_rewrite_already_persisted_files` — 任务结束时
+  `remove_active_task_node` 对已一致的 300 个文件零写入，终态与计数正确。
+- `test_status_only_recorded_on_node_is_still_persisted` — 只记在 node 上的失败仍会落库。
+- `test_counts_still_follow_file_statuses_after_completion_snapshot` — 上传失败的文件
+  仍按文件状态计入失败数。
+
+# 全局暂停不再被看门狗当成卡死（2026-11-17）
+
+暂停下载时，进度回调在 `update_download_status` 里循环等待恢复，期间没有字节进度；
+卡死看门狗（`STALL_TIMEOUT`=600 秒）因此会在暂停超过 10 分钟后取消并重下，
+重试 3 次后把文件判为失败。现在暂停等待的每一轮都调用
+`TransferProgressTracker.touch()` 只刷新心跳、不改字节数，暂停多久都不算卡死，
+恢复后同一次下载继续；未暂停时真正的无进度卡死仍按原逻辑取消重试。
+对应测试见 `tests/module/test_download_pause_watchdog.py`。

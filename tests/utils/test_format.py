@@ -265,3 +265,21 @@ class TestValidateTitle(unittest.TestCase):
         result = validate_title(title)
         self.assertEqual(result, "Mocked_Title")
         mock_re_sub.assert_called_once_with(r"[/\\:*?\"<>|\n]", "_", title)
+
+    def test_validate_title_rejects_dot_only_path_segment(self):
+        test_cases = [
+            ("..", "__"),
+            (".", "_"),
+            ("...", "___"),
+            (". .", "___"),
+            ("  ", "__"),
+            ("", ""),
+            (".hidden", ".hidden"),
+            ("photo.jpg", "photo.jpg"),
+            ("1 - a.b.mp4", "1 - a.b.mp4"),
+            ("../escape", ".._escape"),
+        ]
+
+        for title, expected in test_cases:
+            with self.subTest(title=title, expected=expected):
+                self.assertEqual(validate_title(title), expected)

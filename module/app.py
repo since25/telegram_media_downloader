@@ -495,6 +495,7 @@ class Application:
         self.after_upload_telegram_delete: bool = True
         self.web_login_secret: str = ""
         self.web_secure_cookie: bool = False
+        self.web_trusted_proxy_count: int = 0
         self.debug_web: bool = False
         self.enable_web: bool = False
         self.log_level: str = "INFO"
@@ -656,6 +657,20 @@ class Application:
         self.web_secure_cookie = bool(
             _config.get("web_secure_cookie", self.web_secure_cookie)
         )
+        # 登录/MCP 限流键的可信反向代理层数；非整数或负数按 0（不信任转发头）处理
+        trusted_proxy_count = _config.get(
+            "web_trusted_proxy_count", self.web_trusted_proxy_count
+        )
+        if (
+            isinstance(trusted_proxy_count, bool)
+            or not isinstance(trusted_proxy_count, int)
+            or trusted_proxy_count < 0
+        ):
+            logger.warning(
+                "web_trusted_proxy_count must be a non-negative integer, using 0"
+            )
+            trusted_proxy_count = 0
+        self.web_trusted_proxy_count = trusted_proxy_count
         self.debug_web = _config.get("debug_web", self.debug_web)
         self.enable_web = _config.get("enable_web", self.enable_web)
         self.log_level = _config.get("log_level", self.log_level)
@@ -961,24 +976,35 @@ class Application:
     def _update_config_locked(self, immediate: bool) -> None:
         """Update mutable config state while holding the persistence lock."""
 
-        # TODO: fix this not exist chat
-        if not self.app_data.get("chat") and self.config.get("chat"):
-            self.app_data["chat"] = [
-                {"chat_id": i} for i in range(0, len(self.config["chat"]))
-            ]
-        idx = 0
+        # 按 chat_id 匹配两份 YAML 里的条目，不依赖列表位置；找不到时追加
+        if not self.app_data.get("chat"):
+            self.app_data["chat"] = []
+        app_data_chats = self.app_data["chat"]
+        config_chat_by_id = {
+            chat.get("chat_id"): chat
+            for chat in self.config.get("chat") or []
+            if isinstance(chat, dict)
+        }
+        app_data_chat_by_id = {
+            chat.get("chat_id"): chat
+            for chat in app_data_chats
+            if isinstance(chat, dict)
+        }
         # pylint: disable = R1733
         for key, value in self.chat_download_config.items():
             # pylint: disable = W0201
-            unfinished_ids = set(value.ids_to_retry)
+            # 先取快照，避免遍历时字典被其他协程修改
+            ids_to_retry = list(value.ids_to_retry)
+            download_status = list(value.node.download_status.items())
+            unfinished_ids = set(ids_to_retry)
 
-            for it in value.ids_to_retry:
+            for it in ids_to_retry:
                 if value.node.download_status.get(
                     it, DownloadStatus.FailedDownload
                 ) in [DownloadStatus.SuccessDownload, DownloadStatus.SkipDownload]:
                     unfinished_ids.remove(it)
 
-            for _idx, _value in value.node.download_status.items():
+            for _idx, _value in download_status:
                 if (
                     DownloadStatus.SuccessDownload != _value
                     and DownloadStatus.SkipDownload != _value
@@ -987,17 +1013,20 @@ class Application:
 
             self.chat_download_config[key].ids_to_retry = list(unfinished_ids)
 
-            if idx >= len(self.app_data["chat"]):
-                self.app_data["chat"].append({})
-
             if value.finish_task:
-                self.config["chat"][idx]["last_read_message_id"] = (
-                    value.last_read_message_id + 1
-                )
+                config_entry = config_chat_by_id.get(key)
+                if config_entry is None:
+                    config_entry = {"chat_id": key}
+                    self.config.setdefault("chat", []).append(config_entry)
+                    config_chat_by_id[key] = config_entry
+                config_entry["last_read_message_id"] = value.last_read_message_id + 1
 
-            self.app_data["chat"][idx]["chat_id"] = key
-            self.app_data["chat"][idx]["ids_to_retry"] = value.ids_to_retry
-            idx += 1
+            app_data_entry = app_data_chat_by_id.get(key)
+            if app_data_entry is None:
+                app_data_entry = {"chat_id": key}
+                app_data_chats.append(app_data_entry)
+                app_data_chat_by_id[key] = app_data_entry
+            app_data_entry["ids_to_retry"] = value.ids_to_retry
 
         self.config.setdefault("save_path", self.save_path)
         self.config["file_path_prefix"] = self.file_path_prefix

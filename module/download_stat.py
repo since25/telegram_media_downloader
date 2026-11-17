@@ -322,6 +322,8 @@ async def update_download_status(
     while get_download_state() == DownloadState.StopDownload:
         if node.is_stop_transmission:
             client.stop_transmission()
+        # 暂停是用户主动行为，不是卡死：持续刷新心跳，看门狗就不会取消本次下载
+        download_progress_tracker.touch(progress_key)
         await asyncio.sleep(1)
 
     download_speed = record_download_result(

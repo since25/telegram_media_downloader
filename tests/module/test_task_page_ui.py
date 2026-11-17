@@ -111,3 +111,36 @@ def test_console_hides_delivery_panel_when_backend_reports_disabled():
 
     assert "payload.disabled" in html
     assert "state.resourceDelivery.disabled" in html
+
+
+def test_prescan_confirm_button_is_disabled_while_request_is_pending():
+    html = INDEX_TEMPLATE.read_text(encoding="utf-8")
+    confirm_branch = html.split("if (a==='confirm'){", 1)[1].split("return renderDetail", 1)[0]
+
+    assert "if (c.disabled) return;" in confirm_branch
+    assert "c.disabled = true;" in confirm_branch
+    assert "finally { c.disabled = false; }" in confirm_branch
+    # 任务行“开始”按钮走 runTaskAction，请求期间同样禁用
+    run_task_action = html.split("async function runTaskAction(button){", 1)[1].split(
+        "return pollTasks();", 1
+    )[0]
+    assert "button.disabled = true;" in run_task_action
+
+
+def test_settings_rclone_path_is_read_only_with_server_config_hint():
+    html = INDEX_TEMPLATE.read_text(encoding="utf-8")
+    rclone_input = re.search(r'<input[^>]*id="rclone_path"[^>]*>', html).group(0)
+
+    assert "readonly" in rclone_input
+    assert "style=" not in rclone_input
+    hint = re.search(r'<div id="rclone_path_hint"[^>]*>', html).group(0)
+    assert 'class="text-muted"' in hint
+    assert "color" not in hint
+    assert "需在服务器的 config.yaml 中修改" in html
+    css = INDEX_CSS.read_text(encoding="utf-8")
+    readonly_rule = re.search(r"\.input\[readonly\]\s*\{([^}]*)\}", css).group(1)
+    assert "cursor: not-allowed" in readonly_rule
+    assert re.search(
+        r"\.input\[readonly\]:hover\s*\{\s*border-color:\s*var\(--color-divider\)",
+        css,
+    )

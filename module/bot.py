@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, List, Union
@@ -86,6 +87,13 @@ from utils.meta_data import MetaData
 COMMENT_PROBE_SCAN_LIMIT = 500
 COMMENT_MISSING_STREAK_LIMIT = 5
 PACKAGE_WITH_FOLLOWING_ACTION = "with_following"
+# 待用户确认的工作流会话存活时间（秒），超时后由周期循环清扫
+PENDING_WORKFLOW_TTL_SECONDS = 60 * 60
+
+
+def _pending_workflow_now() -> float:
+    """待确认会话的时间来源，测试中可打补丁替换。"""
+    return time.monotonic()
 
 
 def build_admin_bot_commands():
@@ -229,7 +237,30 @@ class DownloadBot:
             for key, value in self.task_node.copy().items():
                 if value.is_running and value.is_finish():
                     self.remove_task_node(key)
+
+            try:
+                self.sweep_expired_pending_workflows()
+            except Exception as error:
+                logger.warning(f"sweep expired pending workflows failed: {error}")
             await asyncio.sleep(3)
+
+    def sweep_expired_pending_workflows(self):
+        """清掉超过存活时间、仍在等待用户确认的工作流会话。
+
+        只处理四个待确认字典；进行中的下载在 task_node 里，不受影响。
+        """
+        now = _pending_workflow_now()
+        for pending in (
+            self.pending_comment_workflows,
+            self.pending_package_workflows,
+            self.pending_prescan_sessions,
+            self.pending_prescan_workflows,
+        ):
+            for key, entry in list(pending.items()):
+                # 缺创建时间的条目从本轮开始计时，保证最终也会被清掉
+                created_at = entry.setdefault("created_at", now)
+                if now - created_at > PENDING_WORKFLOW_TTL_SECONDS:
+                    pending.pop(key, None)
 
     def assign_config(self, _config: dict):
         """assign config from str.
@@ -864,7 +895,7 @@ async def start_prescan_mode(client: pyrogram.Client, message: pyrogram.types.Me
     _bot.pending_prescan_sessions[user_id] = {
         "mode": "awaiting_prescan_link",
         "source_message_id": message.id,
-        "created_at": datetime.now(),
+        "created_at": _pending_workflow_now(),
     }
     await client.send_message(
         user_id,
@@ -1256,6 +1287,7 @@ async def preview_comment_workflow(client, message, workflow_request):
             "scan_warning": scan_warning,
             "latest_comment_id": actual_latest_comment_id,
             "source_message_id": message.id,
+            "created_at": _pending_workflow_now(),
         }
 
         cloud_drive_config = getattr(_bot.app, "cloud_drive_config", None)
@@ -1356,6 +1388,7 @@ async def preview_package_workflow(client, message, workflow_request):
             "package_plan": package_plan,
             "package_media_items": package_media_items,
             "following_package_plans": following_package_plans,
+            "created_at": _pending_workflow_now(),
         }
 
         cloud_drive_config = getattr(_bot.app, "cloud_drive_config", None)
@@ -1573,6 +1606,7 @@ async def preview_prescan_workflow(client, message, workflow_request):
             "status_message_id": status_message.id,
             "selection_chat_id": message.from_user.id,
             "selection_message_id": selection_message.id,
+            "created_at": _pending_workflow_now(),
         }
         return True
     except Exception as error:

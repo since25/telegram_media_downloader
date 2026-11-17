@@ -26,6 +26,11 @@ def test_cloud_upload_can_defer_source_deletion(monkeypatch, tmp_path):
         "rclone_mkdir",
         lambda *_args, **_kwargs: True,
     )
+    monkeypatch.setattr(
+        cloud_drive.CloudDrive,
+        "rclone_remote_file_matches",
+        lambda *_args, **_kwargs: True,
+    )
     config = cloud_drive.CloudDriveConfig(
         remote_dir="remote:/target",
         after_upload_file_delete=True,

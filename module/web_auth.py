@@ -72,6 +72,24 @@ class LoginAttemptLimiter:
             self._blocked_until.pop(key, None)
 
 
+def rate_limit_client_key(request, trusted_proxy_count: int) -> str:
+    """返回登录/MCP 限流使用的客户端键。
+
+    trusted_proxy_count 为 0 时只用连接地址，忽略任何转发头；大于 0 时取
+    X-Forwarded-For 从右数第 N 个地址（N 层可信代理各追加一个地址），
+    头不存在或地址个数不足时退回连接地址。
+    """
+
+    remote_addr = str(request.remote_addr or "unknown")
+    if trusted_proxy_count <= 0:
+        return remote_addr
+    forwarded = ",".join(request.headers.getlist("X-Forwarded-For"))
+    addresses = [item.strip() for item in forwarded.split(",") if item.strip()]
+    if len(addresses) < trusted_proxy_count:
+        return remote_addr
+    return addresses[-trusted_proxy_count]
+
+
 def _load_auth_payload(path: Path) -> dict:
     if not path.exists():
         return {}

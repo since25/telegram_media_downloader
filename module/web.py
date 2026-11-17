@@ -57,7 +57,7 @@ from module.web_commands import (
     submit_web_coroutine,
     wait_for_web_command,
 )
-from module.web_auth import LoginAttemptLimiter, WebAuthState
+from module.web_auth import LoginAttemptLimiter, WebAuthState, rate_limit_client_key
 from module.mcp_control import register_mcp_blueprint
 from module.web_server import WebServer
 from utils.format import format_byte
@@ -306,7 +306,9 @@ def login():
     - If the request method is not "POST", it returns the rendered "login.html" template.
     """
     if request.method == "POST":
-        client_key = request.remote_addr or "unknown"
+        client_key = rate_limit_client_key(
+            request, getattr(_current_app, "web_trusted_proxy_count", 0)
+        )
         retry_after = _login_attempt_limiter.retry_after(client_key)
         if retry_after:
             response = jsonify({"code": "0"})
@@ -2113,6 +2115,34 @@ def _mark_web_task_cancelled(task_id: str, workflow_type: str) -> None:
     )
 
 
+def _mark_web_task_failed(
+    task_id: str, task_type: str, workflow_type: str, title: str, error: str
+) -> None:
+    """标记 Web 任务失败；解析阶段失败时任务尚未建立，则补建一条失败记录。"""
+
+    workflow = WorkflowSnapshot(
+        workflow_type=workflow_type,
+        status=TaskStatus.FAILED,
+        error=error,
+    )
+    store = get_task_store()
+    if (
+        store.update_task(
+            task_id, status=TaskStatus.FAILED, error=error, workflow=workflow
+        )
+        is None
+    ):
+        store.create_task(
+            task_id=task_id,
+            source="web",
+            task_type=task_type,
+            title=title,
+            status=TaskStatus.FAILED,
+            error=error,
+            workflow=workflow,
+        )
+
+
 def _package_summary(package, selected: bool = False) -> dict:
     """Return a Web-safe prescan package summary."""
 
@@ -2162,16 +2192,16 @@ async def _run_web_prescan_task(
 ):
     """Run a bounded Web prescan and wait for package selection."""
 
+    request_title = (
+        f"Prescan {workflow_request.source_chat}/{workflow_request.start_message_id}"
+    )
     if not _try_acquire_prescan_slot(task_id):
-        get_task_store().update_task(
+        _mark_web_task_failed(
             task_id,
-            status=TaskStatus.FAILED,
-            error="another web prescan is already running",
-            workflow=WorkflowSnapshot(
-                workflow_type="prescan",
-                status=TaskStatus.FAILED,
-                error="another web prescan is already running",
-            ),
+            "prescan",
+            "prescan",
+            request_title,
+            "another web prescan is already running",
         )
         return
 
@@ -2239,15 +2269,8 @@ async def _run_web_prescan_task(
             _mark_web_task_cancelled(task_id, "prescan")
         else:
             logger.error("web prescan task failed: %s", error, exc_info=True)
-            get_task_store().update_task(
-                task_id,
-                status=TaskStatus.FAILED,
-                error=str(error),
-                workflow=WorkflowSnapshot(
-                    workflow_type="prescan",
-                    status=TaskStatus.FAILED,
-                    error=str(error),
-                ),
+            _mark_web_task_failed(
+                task_id, "prescan", "prescan", request_title, str(error)
             )
     finally:
         with _web_task_state_lock:
@@ -2345,15 +2368,12 @@ async def _run_web_package_task(
             _mark_web_task_cancelled(task_id, "message_package")
         else:
             logger.error("web package task failed: %s", error, exc_info=True)
-            get_task_store().update_task(
+            _mark_web_task_failed(
                 task_id,
-                status=TaskStatus.FAILED,
-                error=str(error),
-                workflow=WorkflowSnapshot(
-                    workflow_type="message_package",
-                    status=TaskStatus.FAILED,
-                    error=str(error),
-                ),
+                "package",
+                "message_package",
+                f"{workflow_request.source_chat}/{workflow_request.start_message_id}",
+                str(error),
             )
     finally:
         with _web_task_state_lock:
@@ -2415,15 +2435,13 @@ async def _run_web_comment_task(
             _mark_web_task_cancelled(task_id, "comment")
         else:
             logger.error("web comment task failed: %s", error, exc_info=True)
-            get_task_store().update_task(
+            _mark_web_task_failed(
                 task_id,
-                status=TaskStatus.FAILED,
-                error=str(error),
-                workflow=WorkflowSnapshot(
-                    workflow_type="comment",
-                    status=TaskStatus.FAILED,
-                    error=str(error),
-                ),
+                "comment",
+                "comment",
+                f"{workflow_request.source_chat}/{workflow_request.post_id}"
+                f"?comment={workflow_request.start_comment_id}",
+                str(error),
             )
     finally:
         with _web_task_state_lock:
@@ -2622,10 +2640,23 @@ def confirm_task(task_id: str):
 
     _prune_orphaned_prescans()
     with _web_task_state_lock:
-        preview = _pending_web_task_previews.pop(task_id, None)
         prescan = _pending_web_prescans.get(task_id)
+        # 已确认检查与置标记在同一临界区完成，避免重复确认重复排下载。
+        if prescan and prescan.get("confirmed"):
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "error": "prescan has already been confirmed",
+                    }
+                ),
+                409,
+            )
+        preview = _pending_web_task_previews.pop(task_id, None)
         if prescan:
             selected_ids = frozenset(prescan.get("selected_package_ids") or ())
+            if selected_ids:
+                prescan["confirmed"] = True
             confirmed_prescan = {
                 "channel": prescan.get("channel") or "",
                 "node": prescan.get("node"),
@@ -2670,8 +2701,6 @@ def confirm_task(task_id: str):
                     jsonify({"ok": False, "error": "select at least one package"}),
                     400,
                 )
-            with _web_task_state_lock:
-                prescan["confirmed"] = True
             coroutine = _run_confirmed_prescan_download(confirmed_prescan)
         elif preview["task_type"] == "comment":
             coroutine = _run_confirmed_comment_download(preview, _web_client(app))
@@ -3268,11 +3297,17 @@ def _normalize_settings_payload(app: Application, payload: dict) -> dict:
 
     normalized = {}
     if "save_path" in payload:
-        normalized["save_path"] = _validate_settings_string(
+        save_path = _validate_settings_string(
             payload["save_path"],
             "save_path",
             allow_empty=False,
         )
+        # 与已配置值相同则原样接受；改动时必须是非根目录的绝对路径且不含 ".." 段
+        if save_path != str(app.config.get("save_path", app.save_path)):
+            path = Path(save_path)
+            if not path.is_absolute() or ".." in path.parts or len(path.parts) <= 1:
+                raise _SettingsValidationError("save_path")
+        normalized["save_path"] = save_path
     if "media_types" in payload:
         normalized["media_types"] = _validate_settings_string_list(
             payload["media_types"],
@@ -3367,6 +3402,12 @@ def _normalize_settings_payload(app: Application, payload: dict) -> dict:
                     upload_drive[field],
                     f"upload_drive.{field}",
                 )
+        # rclone 程序路径网页只读：只接受与当前生效值相同的回传，修改需改 config.yaml
+        if (
+            "rclone_path" in normalized_upload
+            and normalized_upload["rclone_path"] != app.cloud_drive_config.rclone_path
+        ):
+            raise _SettingsValidationError("upload_drive.rclone_path")
         normalized["upload_drive"] = normalized_upload
 
     if "web" in payload:
@@ -3695,10 +3736,9 @@ async def _apply_settings_owned(
                 upload_config[key] = getattr(app.cloud_drive_config, key)
         if "upload_adapter" in upload_drive:
             upload_config["upload_adapter"] = upload_drive["upload_adapter"]
-        for key in ("rclone_path", "remote_dir"):
-            if key in upload_drive:
-                setattr(app.cloud_drive_config, key, upload_drive[key])
-                upload_config[key] = getattr(app.cloud_drive_config, key)
+        if "remote_dir" in upload_drive:
+            app.cloud_drive_config.remote_dir = upload_drive["remote_dir"]
+            upload_config["remote_dir"] = app.cloud_drive_config.remote_dir
 
     if "web" in payload:
         web_config = payload["web"]

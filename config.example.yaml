@@ -30,6 +30,10 @@ web_port: 5000
 # web_login_secret: set-a-strong-unique-password
 # Set true only when the Web console is served over HTTPS.
 web_secure_cookie: false
+# 登录与 MCP 失败限流按哪个地址计数：0（默认）只用直连地址，忽略 X-Forwarded-For；
+# N>0 时取 X-Forwarded-For 从右数第 N 个地址（N 为可信反向代理层数，如只经过 Cloudflare 填 1）。
+# 只有源站只能经由代理访问时才可打开，否则攻击者可直连源站伪造转发头绕过限流。
+web_trusted_proxy_count: 0
 mcp:
   enabled: false
 channel_library:
@@ -51,6 +55,7 @@ upload_drive:
   rclone_path: /usr/bin/rclone
   remote_dir: your_rclone_remote:/telegram
   before_upload_file_zip: false
+  # rclone 不覆盖网盘上已有的同名文件；上传后会核对远端同名文件大小，不一致或无法确认时算上传失败并保留本地文件
   after_upload_file_delete: true
   upload_timeout_sec: 7200
   rclone_transfers: 1

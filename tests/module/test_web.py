@@ -262,7 +262,7 @@ class WebTestCase(unittest.TestCase):
                         "upload_drive": {
                             "enable_upload_file": False,
                             "upload_adapter": "aligo",
-                            "rclone_path": "/usr/bin/rclone",
+                            "rclone_path": app.cloud_drive_config.rclone_path,
                             "remote_dir": "remote:/tg",
                             "before_upload_file_zip": False,
                             "after_upload_file_delete": False,
@@ -340,6 +340,44 @@ class WebTestCase(unittest.TestCase):
             self.assertIn("web_port: 80", saved_config)
             self.assertIn("after_upload_file_delete: false", saved_config)
 
+    def test_web_settings_accept_unchanged_rclone_path_and_save_path(self):
+        """整表保存回传当前值（包括相对路径的已配置 save_path）时照常接受。"""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            app = build_web_test_app(tmp_dir)
+            app.config["save_path"] = "./downloads"
+            original_rclone_path = app.cloud_drive_config.rclone_path
+            self.web_module._current_app = app
+            self.web_module._flask_app.config["LOGIN_DISABLED"] = True
+            client = self._csrf_client()
+
+            with patch.object(app, "update_config"), patch.object(
+                self.web_module,
+                "submit_web_coroutine",
+                side_effect=completed_web_command,
+            ):
+                response = client.post(
+                    "/api/settings",
+                    json={
+                        "save_path": "./downloads",
+                        "upload_drive": {
+                            "rclone_path": original_rclone_path,
+                            "remote_dir": "remote:/tg",
+                        },
+                    },
+                )
+
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(app.config["save_path"], "./downloads")
+            self.assertEqual(app.cloud_drive_config.rclone_path, original_rclone_path)
+            self.assertNotIn("rclone_path", app.config["upload_drive"])
+            self.assertEqual(app.cloud_drive_config.remote_dir, "remote:/tg")
+            self.assertEqual(
+                response.get_json()["configured_settings"]["upload_drive"][
+                    "rclone_path"
+                ],
+                original_rclone_path,
+            )
+
     def test_web_settings_are_applied_on_owner_loop(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             app = build_web_test_app(tmp_dir)
@@ -412,6 +450,25 @@ class WebTestCase(unittest.TestCase):
                     "media_types": ["video"],
                     "upload_drive": [],
                 },
+            ),
+            (
+                "upload_drive.rclone_path",
+                {
+                    "media_types": ["video"],
+                    "upload_drive": {"rclone_path": "/tmp/evil-binary"},
+                },
+            ),
+            (
+                "save_path",
+                {"media_types": ["video"], "save_path": "relative/downloads"},
+            ),
+            (
+                "save_path",
+                {"media_types": ["video"], "save_path": "/srv/downloads/../etc"},
+            ),
+            (
+                "save_path",
+                {"media_types": ["video"], "save_path": "/"},
             ),
         )
 

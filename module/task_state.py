@@ -687,6 +687,20 @@ class TaskStateStore:
         )
         return file_snapshot
 
+    def refresh_task_counts(self, task_id: Any) -> Optional[TaskSnapshot]:
+        """按文件状态重算任务计数，只写任务行，不写任何文件行。"""
+
+        task_key = str(task_id)
+        with self._lock:
+            existing = self._active.get(task_key) or self._completed.get(task_key)
+            if not existing:
+                return None
+            task = existing.clone()
+            task.refresh_counts_from_files()
+            task.updated_at = _now()
+            self._store_task(task_key, task)
+            return task.clone()
+
     def complete_task(self, task_id: Any) -> Optional[TaskSnapshot]:
         task_key = str(task_id)
         with self._lock:
@@ -1309,6 +1323,10 @@ def snapshot_node(
     sync_files=False 时只写任务本身，不再逐个回写该任务下的所有文件状态。
     入队路径必须用这个模式：每个文件的状态都由它自己的生命周期转换负责持久化，
     在入队时全量回写会让单次入队的开销随任务规模线性增长，整体退化成平方级。
+
+    sync_files=True 时只回写库里状态与 node 不一致的文件（例如入口层直接记在
+    node 上、没走生命周期转换的失败/跳过），已一致的文件不再重复写库；
+    最后按文件状态重算一次任务计数，与逐个回写时的计数结果保持一致。
     """
 
     task_id = getattr(node, "task_id", None) or f"{getattr(node, 'chat_id', 'unknown')}"
@@ -1384,11 +1402,23 @@ def snapshot_node(
             and mapped_status == FileStatus.DOWNLOADED
         ):
             continue
+        # 库里状态已一致就不再写；node 上的 Downloading 在入队时就写了，
+        # 对应库里的 QUEUED（尚未开始）同样视为一致，由该文件自己的生命周期推进
+        if existing_file is not None and (
+            existing_file.status == mapped_status
+            or (
+                mapped_status == FileStatus.DOWNLOADING
+                and existing_file.status == FileStatus.QUEUED
+            )
+        ):
+            continue
         get_task_store().upsert_file(
             task.task_id,
             message_id,
             status=mapped_status,
         )
+    if sync_files:
+        get_task_store().refresh_task_counts(task.task_id)
     if task.status in TERMINAL_TASK_STATUSES:
         get_task_store().complete_task(task.task_id)
     stored_task = get_task_store().get_task(task.task_id)

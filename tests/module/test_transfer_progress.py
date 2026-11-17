@@ -33,3 +33,19 @@ def test_observe_refreshes_heartbeat_only_when_bytes_increase():
     tracker.observe(key, 10)
 
     assert tracker.last_progress_at(key) == progressed_at
+
+
+def test_touch_refreshes_heartbeat_without_changing_bytes():
+    timestamps = iter((10.0, 11.0, 12.0))
+    tracker = TransferProgressTracker(clock=lambda: next(timestamps))
+    key = ("task-1", "-1001", "42")
+    unknown = ("task-1", "-1001", "43")
+
+    tracker.start(key)
+    tracker.observe(key, 10)
+    tracker.touch(key)
+    tracker.touch(unknown)
+
+    assert tracker.last_progress_at(key) == 12.0
+    assert tracker.downloaded_size(key) == 10
+    assert tracker.last_progress_at(unknown) is None

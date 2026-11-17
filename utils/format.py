@@ -274,6 +274,9 @@ def validate_title(title: str) -> str:
 
     r_str = r"[/\\:*?\"<>|\n]"  # '/ \ : * ? " < > |'
     new_title = re.sub(r_str, "_", title)
+    # 只由点和空格组成的名字（如 ".."）做路径段会越出保存目录，整体替换
+    if new_title and not new_title.strip(". "):
+        new_title = "_" * len(new_title)
     return new_title
 
 

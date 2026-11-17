@@ -67,6 +67,37 @@ def test_resource_bot_token_loads_from_config():
     assert app.resource_staging_chat_id == -1009
 
 
+def _trusted_proxy_app(extra: dict) -> Application:
+    app = Application("", "")
+    app.assign_config(
+        {"api_id": "", "api_hash": "", "media_types": [], "file_formats": {}, **extra}
+    )
+    return app
+
+
+def test_web_trusted_proxy_count_defaults_to_zero():
+    assert Application("", "").web_trusted_proxy_count == 0
+    assert _trusted_proxy_app({}).web_trusted_proxy_count == 0
+
+
+def test_web_trusted_proxy_count_loads_non_negative_integer():
+    assert (
+        _trusted_proxy_app({"web_trusted_proxy_count": 2}).web_trusted_proxy_count
+        == 2
+    )
+
+
+def test_web_trusted_proxy_count_invalid_values_fall_back_to_zero():
+    for value in (-1, "1", 1.5, True, None):
+        with mock.patch.object(module.app.logger, "warning") as warning:
+            app = _trusted_proxy_app({"web_trusted_proxy_count": value})
+        assert app.web_trusted_proxy_count == 0, value
+        assert any(
+            "web_trusted_proxy_count" in str(call.args[0])
+            for call in warning.call_args_list
+        ), value
+
+
 def test_aligo_upload_passes_callable_to_application_executor(monkeypatch):
     app = Application("", "")
     app.cloud_drive_config.enable_upload_file = True
@@ -229,3 +260,99 @@ class AppTestCase(unittest.TestCase):
         self.assertTrue(all(not worker.is_alive() for worker in workers))
         self.assertEqual(max_active_writes, 1)
         self.assertEqual(mock_atomic_write_pair.call_count, 2)
+
+
+def _finished_chat(last_read_message_id: int, retry_ids=()) -> ChatDownloadConfig:
+    chat = ChatDownloadConfig()
+    chat.last_read_message_id = last_read_message_id
+    chat.finish_task = 1
+    for message_id in retry_ids:
+        chat.node.download_status[message_id] = DownloadStatus.FailedDownload
+    return chat
+
+
+def test_update_config_matches_chat_by_id_when_entry_without_chat_id_comes_first():
+    app = Application("", "")
+    app.config = {
+        "chat": [
+            {"last_read_message_id": 1},
+            {"chat_id": 111, "last_read_message_id": 5},
+            {"chat_id": 222, "last_read_message_id": 7},
+        ]
+    }
+    app.app_data = {}
+    app.chat_download_config[111] = _finished_chat(50, retry_ids=[11])
+    app.chat_download_config[222] = _finished_chat(70, retry_ids=[22])
+
+    app.update_config(False)
+
+    assert app.config["chat"][0] == {"last_read_message_id": 1}
+    assert app.config["chat"][1]["last_read_message_id"] == 51
+    assert app.config["chat"][2]["last_read_message_id"] == 71
+    retry_by_chat = {
+        chat["chat_id"]: chat["ids_to_retry"] for chat in app.app_data["chat"]
+    }
+    assert retry_by_chat == {111: [11], 222: [22]}
+
+
+def test_update_config_with_duplicate_chat_id_writes_entry_used_on_load():
+    app = Application("", "")
+    app.config = {
+        "chat": [
+            {"chat_id": 111, "last_read_message_id": 3},
+            {"chat_id": 111, "last_read_message_id": 5},
+            {"chat_id": 222, "last_read_message_id": 7},
+        ]
+    }
+    app.assign_config(
+        {
+            "api_id": 1,
+            "api_hash": "hash",
+            "media_types": [],
+            "file_formats": {},
+            **app.config,
+        }
+    )
+    # 加载时重复 chat_id 折叠为一个，取最后一条的值
+    assert list(app.chat_download_config) == [111, 222]
+    assert app.chat_download_config[111].last_read_message_id == 5
+    app.chat_download_config[111] = _finished_chat(50)
+    app.chat_download_config[222] = _finished_chat(70)
+
+    app.update_config(False)
+
+    # 进度写回加载时生效的最后一条
+    assert app.config["chat"][0]["last_read_message_id"] == 3
+    assert app.config["chat"][1]["last_read_message_id"] == 51
+    assert app.config["chat"][2]["last_read_message_id"] == 71
+
+
+def test_update_config_order_differs_from_yaml_lists():
+    app = Application("", "")
+    app.config = {
+        "chat": [
+            {"chat_id": 222, "last_read_message_id": 7},
+            {"chat_id": 111, "last_read_message_id": 5},
+        ]
+    }
+    app.app_data = {
+        "chat": [
+            {"chat_id": 0},
+            {"chat_id": 111, "ids_to_retry": [1]},
+        ]
+    }
+    app.chat_download_config[111] = _finished_chat(50, retry_ids=[11])
+    app.chat_download_config[222] = _finished_chat(70, retry_ids=[22])
+    # 运行时新增、配置里还没有的频道
+    app.chat_download_config[333] = _finished_chat(90)
+
+    app.update_config(False)
+
+    config_by_chat = {
+        chat["chat_id"]: chat["last_read_message_id"] for chat in app.config["chat"]
+    }
+    assert config_by_chat == {222: 71, 111: 51, 333: 91}
+    retry_by_chat = {
+        chat["chat_id"]: chat.get("ids_to_retry") for chat in app.app_data["chat"]
+    }
+    assert retry_by_chat == {0: None, 111: [11], 222: [22], 333: []}

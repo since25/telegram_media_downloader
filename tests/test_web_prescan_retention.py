@@ -105,6 +105,35 @@ def test_confirm_passes_immutable_prescan_selection_snapshot(monkeypatch, client
     assert captured["prescan"]["packages"] == (original_package,)
 
 
+def test_repeated_confirm_returns_409_and_schedules_download_once(
+    monkeypatch, client
+):
+    """已确认的预扫描再次确认必须 409，且只排一次下载。"""
+    task_id = "prescan-repeat-confirm"
+    web._pending_web_prescans[task_id] = _make_prescan({1})
+    get_task_store().create_task(task_id, status=TaskStatus.WAITING_CONFIRMATION)
+    monkeypatch.setattr(web, "_active_app", lambda: mock.Mock(hide_file_name=False))
+    scheduled = []
+    monkeypatch.setattr(
+        web, "_schedule_web_coroutine", lambda app, coro: scheduled.append(coro)
+    )
+    monkeypatch.setattr(
+        web,
+        "_run_confirmed_prescan_download",
+        lambda prescan: mock.Mock(close=lambda: None),
+    )
+
+    responses = [client.post(f"/api/tasks/{task_id}/confirm") for _ in range(3)]
+
+    assert [response.status_code for response in responses] == [200, 409, 409]
+    assert responses[1].get_json() == {
+        "ok": False,
+        "error": "prescan has already been confirmed",
+    }
+    assert len(scheduled) == 1
+    assert web._pending_web_prescans[task_id].get("confirmed") is True
+
+
 def test_confirm_without_selection_returns_400_and_keeps_prescan_pending(
     monkeypatch, client
 ):

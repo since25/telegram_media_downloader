@@ -277,6 +277,7 @@ def test_rclone_upload_success_pops_cloud_stat_entry(monkeypatch):
         asyncio, "create_subprocess_exec", _fake_create_subprocess_exec
     )
     monkeypatch.setattr(CloudDrive, "rclone_mkdir", lambda *a, **k: True)
+    monkeypatch.setattr(CloudDrive, "rclone_remote_file_matches", lambda *a, **k: True)
 
     class _Node:
         pass

@@ -6,7 +6,7 @@ from functools import wraps
 from flask import Blueprint, jsonify, request
 
 from module.mcp_auth import load_mcp_api_key, verify_mcp_api_key
-from module.web_auth import LoginAttemptLimiter
+from module.web_auth import LoginAttemptLimiter, rate_limit_client_key
 
 
 logger = logging.getLogger(__name__)
@@ -35,7 +35,9 @@ def reset_mcp_limiter_for_tests() -> None:
 
 
 def _client_key() -> str:
-    return str(request.remote_addr or "unknown")
+    return rate_limit_client_key(
+        request, getattr(_current_app, "web_trusted_proxy_count", 0)
+    )
 
 
 def _bearer_token() -> str:

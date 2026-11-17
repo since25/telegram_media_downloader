@@ -663,7 +663,7 @@
           <div style="display:grid;grid-template-columns:1fr 2fr 2fr;gap:14px">
             <div class="field"><label>适配器</label><select class="input" id="upload_adapter"><option value="rclone">rclone</option><option value="aligo">aligo</option></select></div>
             <div class="field"><label>远程目录</label><input class="input" id="remote_dir"></div>
-            <div class="field"><label>rclone 路径</label><input class="input" id="rclone_path"></div>
+            <div class="field"><label>rclone 路径</label><input class="input" id="rclone_path" readonly aria-describedby="rclone_path_hint"><div id="rclone_path_hint" class="text-muted" style="font-size:12px;margin-top:4px">需在服务器的 config.yaml 中修改</div></div>
           </div>
           <div style="display:flex;gap:18px;flex-wrap:wrap;padding-top:2px">
             <span class="sw off" id="sw_enable_upload_file"><i></i><span>启用上传</span></span>
@@ -1200,7 +1200,13 @@
           const result = await postJSON(`/api/prescans/${id}/packages/delete-selected`);
           if (result.error){ alert(result.error); return; }
         }
-        if (a==='confirm'){ const r=await postJSON(`/api/tasks/${id}/confirm`); if(r.error) alert(r.error); }
+        if (a==='confirm'){
+          // 请求进行中禁用按钮，避免双击重复提交
+          if (c.disabled) return;
+          c.disabled = true;
+          try { const r=await postJSON(`/api/tasks/${id}/confirm`); if(r.error) alert(r.error); }
+          finally { c.disabled = false; }
+        }
         return renderDetail(state.lastTasksById[id]); }
       const t = e.target.closest('[data-toggle]');
       if (t){ await postJSON(`/api/prescans/${id}/packages/${t.dataset.toggle}/select`, {selected:t.dataset.sel==='1'});

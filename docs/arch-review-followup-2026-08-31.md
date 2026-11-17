@@ -297,3 +297,18 @@ mime 猜测路径。
 
 - `tests/test_media_downloader.py` 中被整段注释掉的 `test_upload_telegram_chat`
   （连同 6 个 `@mock.patch` 装饰器），不参与收集。需单独判断是恢复还是删除。
+
+## 十一、第五节待排期项的处置（2026-11-17）
+
+2026-11-17 的新一轮架构审核把第五节的前四项连同新发现的问题一并修复，详见
+`progress/2026-11-17-arch-review-fixes.md`。本节只更新第五节的状态。
+
+| 第五节条目 | 状态 | 落点 |
+|---|---|---|
+| 1. 频道进度可能串台（原 P1-11） | 已修 | `module/app.py` 的 `_update_config_locked` 按 `chat_id` 匹配两份 YAML 的条目，找不到时追加 |
+| 2. 断电/强杀丢整轮进度（原 P1-10） | 已修 | `module/download_entry.py` 的 `run_until_all_task_finish` 在每个配置频道本轮完成时落盘一次 |
+| 3. 保存设置时可能崩溃（原 P1-9 剩余部分） | 已修 | 同一函数遍历前对 `ids_to_retry` 与 `download_status` 取快照 |
+| 4. 长期运行内存单增（原 P2-18） | 已修 | `module/bot.py` 在既有周期循环里清扫超过 60 分钟的待确认会话 |
+| 5. 卫生项（SameSite、crypto-js 死代码、`month_for_comment`） | 未处理 | 不在本轮范围 |
+
+第 2 项的边界：只覆盖配置文件里 `chat` 列表的频道；机器人运行中追加的任务不经过这条落盘路径。

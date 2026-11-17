@@ -1834,11 +1834,19 @@ async def download_all_chat(client: PyrogramClient):
 
 async def run_until_all_task_finish():
     """Normal download"""
+    # 本轮已落盘过进度的频道，每个频道只落一次，防止异常退出丢失进度
+    saved_chats: set = set()
     while True:
         finish: bool = True
-        for _, value in app.chat_download_config.items():
+        for key, value in app.chat_download_config.items():
             if not value.need_check or value.total_task != value.finish_task:
                 finish = False
+            elif key not in saved_chats:
+                saved_chats.add(key)
+                try:
+                    app.update_config()
+                except Exception as e:
+                    logger.warning(f"Save progress of chat {key} failed: {e}")
 
         if (not app.bot_token and finish) or app.restart_program:
             break

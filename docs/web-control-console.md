@@ -106,6 +106,13 @@ integer fields, out-of-range integers, unknown list values, and malformed nested
 field. A rejected request does not call persistence and leaves both memory and disk
 unchanged.
 
+路径类设置的网页限制：`upload_drive.rclone_path`（上传程序路径）在网页上只读，
+`GET /api/settings` 仍返回当前生效值；提交的值与当前生效值相同时接受（整表保存不受影响），
+不同时返回 `400 invalid_settings`，`field` 为 `upload_drive.rclone_path`，网页也不会写入该值，
+需在服务器的 `config.yaml` 中修改并重启。`save_path` 提交值与当前已配置值相同时原样接受；
+修改时必须是绝对路径、不含 `..` 路径段且不是文件系统根目录，否则返回 `400 invalid_settings`
+（`field` 为 `save_path`）。
+
 `config.yaml` and `data.yaml` are committed as one recoverable generation. Both staged
 files and a mode-`0600` journal are made durable before either target is replaced. If the
 process stops between replacements, the next configuration load verifies the recorded
@@ -126,6 +133,13 @@ response. Successful login clears the client failure history. Sessions expire af
 twelve hours without sliding refresh, request bodies are capped at 1 MiB, cookies are
 HTTP-only and SameSite Lax, and `web_secure_cookie` must be enabled for production HTTPS
 deployment. Changing that setting requires a restart.
+
+登录失败限流默认按直连地址（`request.remote_addr`）计数，任何 `X-Forwarded-For` 头都被忽略。
+部署在反向代理（如 Cloudflare）之后时，可在 `config.yaml` 设置 `web_trusted_proxy_count: N`
+（N 为可信代理层数，默认 `0`），限流键改为 `X-Forwarded-For` 从右数第 N 个地址；头不存在或地址
+个数不足 N 时退回直连地址。该配置只影响登录与 MCP 的限流键，不改写请求的其他属性，修改后需重启。
+风险：只有在源站只能经由代理访问时才可以打开；否则攻击者可以直连源站并伪造转发头，每次换一个
+地址来绕过限流。当前源站 80 端口仍可绕过 Cloudflare 直连（见 `docs/mcp-control.md`），处理之前应保持 `0`。
 
 Credential recovery is a stopped-service operation: set a new `web_login_secret` in
 `config.yaml` and restart. Back up the auth file with the databases and configuration.

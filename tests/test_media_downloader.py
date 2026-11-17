@@ -660,6 +660,39 @@ class MediaDownloaderTestCase(unittest.TestCase):
             result,
         )
 
+    def test_get_media_meta_dot_chat_title_stays_inside_roots(self):
+        rest_app(MOCK_CONF)
+        app.save_path = MOCK_DIR
+        app.temp_save_path = os.path.join(MOCK_DIR, "temp")
+        for chat_title in ("..", "."):
+            with self.subTest(chat_title=chat_title):
+                message = MockMessage(
+                    id=2,
+                    media=True,
+                    date=datetime(2019, 8, 5, 14, 35, 12),
+                    chat_title=chat_title,
+                    photo=MockPhoto(
+                        date=datetime(2019, 8, 5, 14, 35, 12),
+                        file_unique_id="ADAVKJYIFV",
+                    ),
+                )
+                file_name, temp_file_name, _ = self.loop.run_until_complete(
+                    async_get_media_meta(-123, message, message.photo, "photo")
+                )
+                # 路径规范化后仍必须分别落在保存根目录和临时根目录之内
+                for path, root in (
+                    (file_name, app.save_path),
+                    (temp_file_name, app.temp_save_path),
+                ):
+                    real_path = os.path.normpath(path)
+                    real_root = os.path.normpath(root)
+                    self.assertEqual(
+                        os.path.commonpath([real_path, real_root]), real_root
+                    )
+                    self.assertNotEqual(
+                        os.path.dirname(os.path.relpath(real_path, real_root)), ""
+                    )
+
     def test_get_media_meta_uses_comment_naming_context_for_video(self):
         from module.comment_workflow import CommentNamingContext, NamingStrategy
 

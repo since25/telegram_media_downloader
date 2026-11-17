@@ -46,6 +46,16 @@ systemctl restart tg-downloader.service
 
 不要把真实 Key 写进仓库、日志、Shell 历史、测试夹具或本文件。
 
+### 失败限流与反向代理
+
+MCP 鉴权失败限流默认按直连地址计数，忽略 `X-Forwarded-For`。在 Cloudflare 等反向代理之后，
+所有请求的直连地址都是代理，可在 `config.yaml` 设置 `web_trusted_proxy_count: N`（N 为可信代理
+层数，只经过 Cloudflare 时为 `1`，默认 `0`），改为取 `X-Forwarded-For` 从右数第 N 个地址；头不存在
+或地址个数不足时退回直连地址。该配置与 Web 登录限流共用，修改后需重启。
+
+风险：只有在源站只能经由代理访问时才可以打开。下文记录了“源站 80 端口当前可以绕过 Cloudflare 直连”，
+在关闭直连之前打开该配置，攻击者可以直连源站并伪造转发头绕过限流，因此目前应保持 `0`。
+
 ## Hermes 侧安装与启动
 
 将本仓库部署到 Hermes 所在机器，在独立 Python 3.11 环境中安装 MCP 依赖：
