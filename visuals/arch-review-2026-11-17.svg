@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 836" width="900" height="836" font-family="-apple-system, 'PingFang SC', 'Helvetica Neue', sans-serif">
+  <style>
+    .bg{fill:#ffffff}
+    .card{fill:#f8fafc;stroke:#cbd5e1;stroke-width:1}
+    .group{fill:none;stroke:#94a3b8;stroke-width:1;stroke-dasharray:4 3}
+    .t{fill:#0f172a}
+    .s{fill:#475569}
+    .lbl{fill:#64748b}
+    .accent{fill:#2563eb}
+    .dot{fill:#2563eb}
+    .ring{fill:#ffffff;stroke:#2563eb;stroke-width:1.5}
+    .num{fill:#ffffff;font-weight:600}
+    .numo{fill:#2563eb;font-weight:600}
+    .arrow{stroke:#94a3b8;stroke-width:1.2;fill:none}
+    .rule{stroke:#e2e8f0;stroke-width:1}
+    @media (prefers-color-scheme: dark){
+      .bg{fill:#0f172a}
+      .card{fill:#1e293b;stroke:#334155}
+      .group{stroke:#475569}
+      .t{fill:#e2e8f0}
+      .s{fill:#94a3b8}
+      .lbl{fill:#94a3b8}
+      .accent{fill:#60a5fa}
+      .dot{fill:#3b82f6}
+      .ring{fill:#0f172a;stroke:#60a5fa}
+      .numo{fill:#60a5fa}
+      .arrow{stroke:#64748b}
+      .rule{stroke:#334155}
+    }
+  </style>
+  <defs>
+    <marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L8 4 L0 8 z" class="lbl"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="900" height="836" rx="14"/>
+
+  <text class="t" x="20" y="34" font-size="20" font-weight="600">前后端架构审核：问题落在哪一层</text>
+  <text class="s" x="20" y="54" font-size="12">master @ 49109cf · 2026-11-17 · 只读审核，未改任何代码 · 实心圆 = 高，空心圆 = 中</text>
+
+  <!-- 入口 -->
+  <text class="lbl" x="20" y="80" font-size="11">入口</text>
+  <rect class="card" x="20" y="88" width="200" height="50" rx="10"/>
+  <text class="t" x="34" y="109" font-size="13" font-weight="600">浏览器控制台</text>
+  <text class="s" x="34" y="127" font-size="11.5">index.html 单文件 2493 行</text>
+
+  <rect class="card" x="240" y="88" width="200" height="50" rx="10"/>
+  <text class="t" x="254" y="109" font-size="13" font-weight="600">MCP 控制</text>
+  <text class="s" x="254" y="127" font-size="11.5">独立密钥鉴权</text>
+
+  <rect class="card" x="460" y="88" width="200" height="50" rx="10"/>
+  <text class="t" x="474" y="109" font-size="13" font-weight="600">管理机器人</text>
+  <text class="s" x="474" y="127" font-size="11.5">仅白名单用户可用</text>
+
+  <rect class="card" x="680" y="88" width="200" height="50" rx="10"/>
+  <text class="t" x="694" y="109" font-size="13" font-weight="600">资源机器人</text>
+  <text class="s" x="694" y="127" font-size="11.5">激活密钥 + 串行发布队列</text>
+
+  <path class="arrow" d="M120 138 V164" marker-end="url(#ah)"/>
+  <path class="arrow" d="M340 138 V164" marker-end="url(#ah)"/>
+  <path class="arrow" d="M560 138 V254" marker-end="url(#ah)"/>
+  <path class="arrow" d="M780 138 V254" marker-end="url(#ah)"/>
+
+  <!-- 接口层 -->
+  <rect class="card" x="20" y="166" width="420" height="62" rx="10"/>
+  <text class="t" x="34" y="190" font-size="13" font-weight="600">Web 接口层（Flask 多线程）</text>
+  <text class="s" x="34" y="210" font-size="11.5">web.py 3763 行 · 登录 · 任务提交/确认 · 设置</text>
+  <circle class="dot" cx="336" cy="197" r="11"/><text class="num" x="336" y="201" font-size="12" text-anchor="middle">2</text>
+  <circle class="ring" cx="364" cy="197" r="11"/><text class="numo" x="364" y="201" font-size="12" text-anchor="middle">4</text>
+  <circle class="ring" cx="392" cy="197" r="11"/><text class="numo" x="392" y="201" font-size="12" text-anchor="middle">7</text>
+  <circle class="ring" cx="420" cy="197" r="11"/><text class="numo" x="420" y="201" font-size="12" text-anchor="middle">8</text>
+  <text class="lbl" x="574" y="201" font-size="11">机器人命令直接在主循环里处理</text>
+  <path class="arrow" d="M230 228 V254" marker-end="url(#ah)"/>
+
+  <!-- 主循环 -->
+  <text class="lbl" x="20" y="250" font-size="11">下载主循环（单线程）</text>
+  <rect class="group" x="20" y="258" width="860" height="102" rx="12"/>
+
+  <rect class="card" x="36" y="274" width="180" height="70" rx="10"/>
+  <text class="t" x="50" y="302" font-size="13" font-weight="600">队列 + 下载工人</text>
+  <text class="s" x="50" y="324" font-size="11.5">按并发上限取文件</text>
+  <path class="arrow" d="M216 309 H234" marker-end="url(#ah)"/>
+
+  <rect class="card" x="236" y="274" width="200" height="70" rx="10"/>
+  <text class="t" x="250" y="302" font-size="13" font-weight="600">下载单个文件</text>
+  <text class="s" x="250" y="324" font-size="11.5">看门狗：10 分钟无进度即取消</text>
+  <circle class="dot" cx="416" cy="292" r="11"/><text class="num" x="416" y="296" font-size="12" text-anchor="middle">1</text>
+  <path class="arrow" d="M436 309 H454" marker-end="url(#ah)"/>
+
+  <rect class="card" x="456" y="274" width="180" height="70" rx="10"/>
+  <text class="t" x="470" y="302" font-size="13" font-weight="600">上传到网盘</text>
+  <text class="s" x="470" y="324" font-size="11.5">rclone 子进程</text>
+
+  <rect class="card" x="664" y="274" width="200" height="70" rx="10"/>
+  <text class="t" x="678" y="302" font-size="13" font-weight="600">频道库服务</text>
+  <text class="s" x="678" y="324" font-size="11.5">扫描 · 下载批次 · 关键词监控</text>
+
+  <path class="arrow" d="M120 360 V386" marker-end="url(#ah)"/>
+  <path class="arrow" d="M340 360 V386" marker-end="url(#ah)"/>
+  <path class="arrow" d="M560 360 V386" marker-end="url(#ah)"/>
+  <path class="arrow" d="M780 360 V386" marker-end="url(#ah)"/>
+
+  <!-- 存储 -->
+  <text class="lbl" x="20" y="380" font-size="11">状态与存储</text>
+  <rect class="card" x="20" y="388" width="200" height="52" rx="10"/>
+  <text class="t" x="34" y="410" font-size="13" font-weight="600">任务状态库</text>
+  <text class="s" x="34" y="428" font-size="11.5">web_tasks.sqlite3</text>
+  <circle class="dot" cx="200" cy="406" r="11"/><text class="num" x="200" y="410" font-size="12" text-anchor="middle">3</text>
+
+  <rect class="card" x="240" y="388" width="200" height="52" rx="10"/>
+  <text class="t" x="254" y="410" font-size="13" font-weight="600">频道库</text>
+  <text class="s" x="254" y="428" font-size="11.5">SQLite · 资源包与批次</text>
+
+  <rect class="card" x="460" y="388" width="200" height="52" rx="10"/>
+  <text class="t" x="474" y="410" font-size="13" font-weight="600">配置文件</text>
+  <text class="s" x="474" y="428" font-size="11.5">config.yaml · 频道进度</text>
+  <circle class="ring" cx="614" cy="406" r="11"/><text class="numo" x="614" y="410" font-size="12" text-anchor="middle">5</text>
+  <circle class="ring" cx="642" cy="406" r="11"/><text class="numo" x="642" y="410" font-size="12" text-anchor="middle">6</text>
+
+  <rect class="card" x="680" y="388" width="200" height="52" rx="10"/>
+  <text class="t" x="694" y="410" font-size="13" font-weight="600">文件</text>
+  <text class="s" x="694" y="428" font-size="11.5">temp/ → 保存目录 → 网盘</text>
+
+  <line class="rule" x1="20" y1="462" x2="880" y2="462"/>
+
+  <!-- 高 -->
+  <text class="accent" x="20" y="488" font-size="12.5" font-weight="600">高 · 3 项，均已用脚本复现</text>
+  <circle class="dot" cx="31" cy="510" r="10"/><text class="num" x="31" y="514" font-size="11.5" text-anchor="middle">1</text>
+  <text class="t" x="52" y="514" font-size="12.5">暂停超过 10 分钟，正在下载的文件被看门狗取消重下；约 30 分钟后直接判为失败</text>
+  <circle class="dot" cx="31" cy="536" r="10"/><text class="num" x="31" y="540" font-size="11.5" text-anchor="middle">2</text>
+  <text class="t" x="52" y="540" font-size="12.5">预扫描任务的“开始”可以重复提交，同一个任务会被重复排入下载</text>
+  <circle class="dot" cx="31" cy="562" r="10"/><text class="num" x="31" y="566" font-size="11.5" text-anchor="middle">3</text>
+  <text class="t" x="52" y="566" font-size="12.5">每下完 1 个文件就把整个任务的全部文件重写一遍：1000 个文件的任务约 30 分钟纯回写</text>
+
+  <!-- 中 -->
+  <text class="accent" x="20" y="600" font-size="12.5" font-weight="600">中 · 5 项</text>
+  <circle class="ring" cx="31" cy="622" r="10"/><text class="numo" x="31" y="626" font-size="11.5" text-anchor="middle">4</text>
+  <text class="t" x="52" y="626" font-size="12.5">链接在解析阶段就失败时，页面显示“已提交”，任务却不出现，错误原因丢失（已复现）</text>
+  <circle class="ring" cx="31" cy="648" r="10"/><text class="numo" x="31" y="652" font-size="11.5" text-anchor="middle">5</text>
+  <text class="t" x="52" y="652" font-size="12.5">频道进度按位置序号写回配置，频道有增删时可能写到别的频道上（上次评审遗留）</text>
+  <circle class="ring" cx="31" cy="674" r="10"/><text class="numo" x="31" y="678" font-size="11.5" text-anchor="middle">6</text>
+  <text class="t" x="52" y="678" font-size="12.5">进度只在正常退出时保存，被强杀或断电会丢掉整轮进度（上次评审遗留）</text>
+  <circle class="ring" cx="31" cy="700" r="10"/><text class="numo" x="31" y="704" font-size="11.5" text-anchor="middle">7</text>
+  <text class="t" x="52" y="704" font-size="12.5">登录限流按连接 IP 计数，生产在 Cloudflare 后面，限流对象和真实访客对不上</text>
+  <circle class="ring" cx="31" cy="726" r="10"/><text class="numo" x="31" y="730" font-size="11.5" text-anchor="middle">8</text>
+  <text class="t" x="52" y="730" font-size="12.5">网页设置里能改 rclone 程序路径和保存目录，网页密码一旦泄露后果被放大</text>
+
+  <!-- 低 -->
+  <text class="accent" x="20" y="764" font-size="12.5" font-weight="600">低 · 5 项</text>
+  <text class="s" x="20" y="786" font-size="12">“上传前压缩”遇到 .zip 源文件会把它覆盖坏（已复现）· 频道名恰为“..”时文件落到保存目录外（已复现）</text>
+  <text class="s" x="20" y="806" font-size="12">网盘已有同名文件时跳过上传却仍删本地 · 任务被中止时 rclone 子进程不回收 · 机器人待确认会话不过期</text>
+  <text class="lbl" x="20" y="826" font-size="11">未逐行通读：频道库存储（6157 行）、频道库服务、机器人主体，这三块只做了关键字排查。</text>
+</svg>

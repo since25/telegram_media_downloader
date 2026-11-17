@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 606" width="900" height="606" font-family="-apple-system, 'PingFang SC', 'Helvetica Neue', sans-serif">
+  <style>
+    .bg{fill:#ffffff}
+    .card{fill:#f8fafc;stroke:#cbd5e1;stroke-width:1}
+    .mine{fill:#eff6ff;stroke:#93c5fd;stroke-width:1}
+    .decide{fill:#ffffff;stroke:#2563eb;stroke-width:2}
+    .t{fill:#0f172a}
+    .s{fill:#475569}
+    .lbl{fill:#64748b}
+    .accent{fill:#2563eb}
+    .arrow{stroke:#94a3b8;stroke-width:1.2;fill:none}
+    .rule{stroke:#e2e8f0;stroke-width:1}
+    @media (prefers-color-scheme: dark){
+      .bg{fill:#0f172a}
+      .card{fill:#1e293b;stroke:#334155}
+      .mine{fill:#172554;stroke:#1d4ed8}
+      .decide{fill:#0f172a;stroke:#60a5fa}
+      .t{fill:#e2e8f0}
+      .s{fill:#94a3b8}
+      .lbl{fill:#94a3b8}
+      .accent{fill:#60a5fa}
+      .arrow{stroke:#64748b}
+      .rule{stroke:#334155}
+    }
+  </style>
+  <defs>
+    <marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L8 4 L0 8 z" class="lbl"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="900" height="606" rx="14"/>
+  <text class="t" x="20" y="34" font-size="20" font-weight="600">修复计划：13 项分两批，Opus 5.5 修，我审</text>
+  <text class="s" x="20" y="54" font-size="12">修复前基线：全量测试 858 通过 · 全程不提交、不部署 · 灰框 = Opus 做，蓝框 = 我做</text>
+
+  <text class="lbl" x="20" y="82" font-size="11">第一批 · 4 个 Opus 并行，各改各的文件，互不重叠（进行中）</text>
+
+  <rect class="card" x="20" y="90" width="200" height="100" rx="10"/>
+  <text class="t" x="34" y="113" font-size="13" font-weight="600">下载核心</text>
+  <text class="s" x="34" y="135" font-size="11.5">1 暂停太久被判失败</text>
+  <text class="s" x="34" y="153" font-size="11.5">3 状态回写随规模放大</text>
+
+  <rect class="card" x="240" y="90" width="200" height="100" rx="10"/>
+  <text class="t" x="254" y="113" font-size="13" font-weight="600">配置与进度</text>
+  <text class="s" x="254" y="135" font-size="11.5">5 频道进度写串</text>
+  <text class="s" x="254" y="153" font-size="11.5">6 强杀或断电丢进度</text>
+  <text class="s" x="254" y="171" font-size="11.5">频道名“..”越出保存目录</text>
+
+  <rect class="card" x="460" y="90" width="200" height="100" rx="10"/>
+  <text class="t" x="474" y="113" font-size="13" font-weight="600">上传到网盘</text>
+  <text class="s" x="474" y="135" font-size="11.5">压缩覆盖 .zip 源文件</text>
+  <text class="s" x="474" y="153" font-size="11.5">同名跳过却删本地</text>
+  <text class="s" x="474" y="171" font-size="11.5">中止时 rclone 不回收</text>
+
+  <rect class="card" x="680" y="90" width="200" height="100" rx="10"/>
+  <text class="t" x="694" y="113" font-size="13" font-weight="600">管理机器人</text>
+  <text class="s" x="694" y="135" font-size="11.5">待确认会话不过期</text>
+
+  <path class="arrow" d="M450 190 V212" marker-end="url(#ah)"/>
+
+  <rect class="mine" x="20" y="214" width="860" height="40" rx="10"/>
+  <text class="t" x="450" y="239" font-size="13" text-anchor="middle">我审核第一批：逐行看改动、跑相关测试，不合格退回重修</text>
+
+  <path class="arrow" d="M450 254 V276" marker-end="url(#ah)"/>
+
+  <rect class="card" x="20" y="278" width="860" height="64" rx="10"/>
+  <text class="t" x="34" y="302" font-size="13" font-weight="600">第二批 · 1 个 Opus：Web 接口层（要等第一批把配置代码改完）</text>
+  <text class="s" x="34" y="324" font-size="11.5">2 预扫描可重复开始 · 4 解析失败时错误丢失 · 7 登录限流对象不对 · 8 网页设置加固</text>
+
+  <path class="arrow" d="M450 342 V364" marker-end="url(#ah)"/>
+
+  <rect class="mine" x="20" y="366" width="860" height="40" rx="10"/>
+  <text class="t" x="450" y="391" font-size="13" text-anchor="middle">我审核第二批，跑一次全量测试对比基线，写进度日志</text>
+
+  <path class="arrow" d="M450 406 V428" marker-end="url(#ah)"/>
+
+  <rect class="decide" x="20" y="430" width="860" height="42" rx="10"/>
+  <text class="accent" x="450" y="456" font-size="13" font-weight="600" text-anchor="middle">由你决定：是否提交、是否部署到服务器（我不会自动做）</text>
+
+  <line class="rule" x1="20" y1="494" x2="880" y2="494"/>
+  <text class="accent" x="20" y="518" font-size="12.5" font-weight="600">我替你先定的 3 个做法（不同意随时说，都还来得及改）</text>
+  <text class="t" x="20" y="542" font-size="12.5">登录限流：加一个默认关闭的开关，线上现有行为不变；要生效得你在服务器配置里打开</text>
+  <text class="t" x="20" y="564" font-size="12.5">网页设置：rclone 程序路径改成网页上只读，只能在服务器的配置文件里改</text>
+  <text class="t" x="20" y="586" font-size="12.5">同名文件：永不覆盖网盘上已有的文件；大小对不上就算上传失败，本地保留等你处理</text>
+</svg>
