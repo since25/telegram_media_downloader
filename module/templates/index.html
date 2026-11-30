@@ -233,6 +233,7 @@
               <strong>资源包</strong>
               <div class="text-muted nums" id="aggregate_package_meta">全部频道 · 0 个包</div>
             </div>
+            <div class="aggregate-counts" id="aggregate_result_counts" role="group" aria-label="下载结果"></div>
           </header>
           <form class="channel-library-filters aggregate-filters" id="aggregate_package_filters">
             <div class="field channel-library-filter-wide">
@@ -268,15 +269,24 @@
               <input class="input nums" id="aggregate_filter_size_max" type="number" min="0" step="0.1">
             </div>
             <div class="field">
+              <label for="aggregate_filter_package_id">编号</label>
+              <input class="input nums" id="aggregate_filter_package_id" type="number" min="1">
+            </div>
+            <div class="field">
               <label for="aggregate_filter_download_status">下载状态</label>
               <select class="input" id="aggregate_filter_download_status">
                 <option value="">全部</option>
+                <option value="needs_action">需要处理</option>
                 <option value="never">未下载</option>
                 <option value="queued">排队中</option>
                 <option value="downloading">下载中</option>
                 <option value="completed">已完成</option>
                 <option value="outdated">内容已更新</option>
-                <option value="failed">失败</option>
+                <option value="partial">缺文件</option>
+                <option value="download_failed">下载失败</option>
+                <option value="upload_failed">上传失败</option>
+                <option value="disk_full">磁盘放不下</option>
+                <option value="not_found">源已删除</option>
                 <option value="cancelled">已取消</option>
               </select>
             </div>
@@ -302,7 +312,7 @@
           <div class="table-scroll channel-library-table-scroll">
             <table class="table channel-library-package-grid aggregate-package-grid">
               <thead><tr>
-                <th></th><th>选择</th><th>资源包</th><th>来源频道</th><th>标题</th><th>发布时间</th><th>媒体</th><th>大小</th><th>边界</th><th>下载</th>
+                <th></th><th>选择</th><th>资源包</th><th>来源频道</th><th>标题</th><th>发布时间</th><th>媒体</th><th>大小</th><th>边界</th><th>下载</th><th>任务</th>
               </tr></thead>
               <tbody id="aggregate_package_rows"></tbody>
             </table>
@@ -386,7 +396,7 @@
                 <div class="channel-stat-grid">
                   <div class="channel-stat">
                     <span>可用资源包</span>
-                    <strong class="nums" id="channel_stat_available">0</strong>
+                    <strong class="nums"><button type="button" class="link-button" id="channel_stat_available" data-open-result="">0</button></strong>
                   </div>
                   <div class="channel-stat">
                     <span>已下载</span>
@@ -395,6 +405,10 @@
                   <div class="channel-stat">
                     <span>待下载</span>
                     <strong class="nums" id="channel_stat_pending">0</strong>
+                  </div>
+                  <div class="channel-stat">
+                    <span>需要处理</span>
+                    <strong class="nums"><button type="button" class="link-button" id="channel_stat_needs_action" data-open-result="needs_action">0</button></strong>
                   </div>
                 </div>
                 <div class="channel-operation-section">
@@ -722,7 +736,8 @@
         detail:null, polling:false, cronSettings:null, previewKey:null,
         previewLoadingKey:null, previewItems:[], previewExpandedItems:{}, previewError:null,
       }, aggregate:{items:[],nextCursor:null,expandedItems:{},selection:null,loading:false,
-        pendingLibraryId:null,pendingPackageId:null},
+        pendingLibraryId:null,pendingPackageId:null,counts:null},
+      pinnedTaskId:null, taskFocusPackageId:null,
       keywordMonitor:{groups:[],selectedGroupId:null,history:[],historyNextCursor:null,
         summary:null,retrying:false,draftDirty:false,draft:null},
       resourceDelivery:{items:[],payload:null,polling:false,filter:'all',disabled:false} };
@@ -859,7 +874,9 @@
       if (state.taskPolling) return;
       state.taskPolling = true;
       try {
-        const dash = await getJSON('/api/task-dashboard');
+        const dash = await getJSON(state.pinnedTaskId
+          ? `/api/task-dashboard?include=${encodeURIComponent(state.pinnedTaskId)}`
+          : '/api/task-dashboard');
         const tasks = dash.tasks || [];
         state.lastTasksById = Object.fromEntries(tasks.map(t=>[t.task_id,t]));
         renderTaskTable(tasks);
@@ -871,6 +888,7 @@
         if (state.selectedTaskId && !state.lastTasksById[state.selectedTaskId]){
           // selected task is gone (e.g. cancel discarded it) — don't keep showing stale detail
           state.selectedTaskId = null;
+          state.pinnedTaskId = null;
           state.detailGeneration += 1;
           state.detailRequestTaskId = null;
           $('#task_detail').hidden = true;
@@ -1133,9 +1151,9 @@
           const mediaCount = Number(p.media_count)||0;
           const processed = Number(p.processed_count)||0;
           const progress = mediaCount ? Math.round(processed/mediaCount*100) : 0;
-          return `<tr>
+          return `<tr class="${Number(p.package_id)===state.taskFocusPackageId?'task-package-focus':''}">
             <td class="task-package-title" style="padding-left:16px" title="${escapeHtml(p.title||'')}">
-              <strong>${escapeHtml(p.title||'未命名资源包')}</strong><span class="nums">#${Number(p.package_id)}</span>
+              <strong><button type="button" class="link-button" data-open-package="${Number(p.package_id)}">${escapeHtml(p.title||'未命名资源包')}</button></strong><span class="nums">#${Number(p.package_id)}</span>
             </td>
             <td>${statusTag(p.status)}</td>
             <td><div class="task-package-progress"><div class="track"><i style="width:${progress}%"></i></div><span class="nums text-muted">${processed}/${mediaCount}</span></div></td>
@@ -1293,15 +1311,31 @@
       uncertain:{label:'边界不确定', cls:'tag-outline'},
       superseded:{label:'已被替代', cls:'tag-neutral'},
     };
-    const CHANNEL_DOWNLOAD_STATUS = {
-      never:{label:'未下载', cls:'tag-neutral'},
+    // 资源包的下载结果：失败按最近一次下载拆开，能处理的各带一个动作。
+    const PACKAGE_RESULT = {
+      never:{label:'未下载', cls:'tag-neutral', action:'download', actionLabel:'下载'},
       queued:{label:'排队中', cls:'tag-neutral'},
       downloading:{label:'下载中', cls:'tag-accent'},
       completed:{label:'已完成', cls:'tag-accent'},
-      outdated:{label:'内容已更新', cls:'tag-outline'},
+      outdated:{label:'内容已更新', cls:'tag-outline', action:'incremental', actionLabel:'补下新增'},
+      cancelled:{label:'已取消', cls:'tag-neutral', action:'retry', actionLabel:'下载'},
+      partial:{label:'缺文件', cls:'tag-outline', action:'retry', actionLabel:'重新下载'},
+      download_failed:{label:'下载失败', cls:'tag-outline', action:'retry', actionLabel:'重试'},
+      disk_full:{label:'磁盘放不下', cls:'tag-outline', action:'retry', actionLabel:'重试'},
+      upload_failed:{label:'上传失败', cls:'tag-outline', action:'upload', actionLabel:'重新上传'},
+      not_found:{label:'源已删除', cls:'tag-neutral'},
       failed:{label:'失败', cls:'tag-outline'},
-      cancelled:{label:'已取消', cls:'tag-neutral'},
     };
+    function packageResult(pkg){
+      return PACKAGE_RESULT[pkg.download_result] || PACKAGE_RESULT[pkg.current_download_status]
+        || {label:String(pkg.download_result||pkg.current_download_status||'未知'), cls:'tag-neutral'};
+    }
+    function packageResultTag(pkg){
+      const spec = packageResult(pkg);
+      const failed = Number(pkg.last_failed_file_count)||0;
+      const label = pkg.download_result==='partial' && failed>0 ? `缺 ${failed} 个` : spec.label;
+      return `<span class="tag ${spec.cls}">${escapeHtml(label)}</span>`;
+    }
     const CHANNEL_SCAN_KIND = {full:'全量', incremental:'增量', repair:'补扫'};
     const CHANNEL_ACTIVE_SCAN = new Set(['queued','running','paused_user','auto_paused_download','waiting_rate_limit']);
     const CHANNEL_MEDIA_TYPE = {
@@ -1608,7 +1642,7 @@
           <td><button type="button" class="channel-package-preview-title" data-channel-preview-open-package="${id}" title="${escapeHtml(pkg.title||'')}">${escapeHtml(pkg.title||'未命名包')}</button></td>
           <td>${formatChannelTime(pkg.published_at)}</td><td class="nums">${Number(pkg.media_count)||0}</td>
           <td class="nums">${formatChannelBytes(pkg.known_total_size,Boolean(pkg.size_is_exact))}</td>
-          <td>${channelStatusTag(pkg.current_download_status,CHANNEL_DOWNLOAD_STATUS)}</td>
+          <td>${packageResultTag(pkg)}</td>
         </tr>${renderChannelPreviewItemRows(id)}`;
       }).join('');
     }
@@ -1655,6 +1689,7 @@
       $('#channel_stat_available').textContent = Number(counts.available_package_count)||0;
       $('#channel_stat_downloaded').textContent = Number(counts.downloaded_package_count)||0;
       $('#channel_stat_pending').textContent = Number(counts.pending_download_package_count)||0;
+      $('#channel_stat_needs_action').textContent = Number(counts.needs_action_package_count)||0;
       $('#channel_stat_media').textContent = Number(counts.media_count)||0;
       $('#channel_stat_size').textContent = formatChannelBytes(
         counts.known_total_size,
@@ -1881,7 +1916,9 @@
         const value = numeric(id); if (value !== null) result[key] = Math.round(value*1048576);
       }
       const status = text('#aggregate_filter_download_status');
-      if (status) result.download_status = status;
+      if (status) result.download_result = status;
+      const packageId = numeric('#aggregate_filter_package_id');
+      if (packageId !== null) result.package_id = packageId;
       if ($('#aggregate_filter_unknown_size').checked) result.include_unknown_size = true;
       return result;
     }
@@ -1903,28 +1940,50 @@
         <td>${escapeHtml(item.caption||'')}</td></tr>`).join('')
         : '<tr><td colspan="5" class="text-muted">此包暂无媒体明细</td></tr>';
       const more = page.nextCursor ? `<button type="button" class="btn btn-secondary" data-aggregate-item-more="${packageId}">加载更多明细</button>` : '';
-      return `<tr class="channel-library-item-row"><td colspan="10"><table class="channel-library-item-list"><tbody>${rows}</tbody></table>${more}</td></tr>`;
+      const pkg = state.aggregate.items.find(item=>Number(item.id)===Number(packageId));
+      return `<tr class="channel-library-item-row"><td colspan="11">${pkg?aggregateDestination(pkg):''}<table class="channel-library-item-list"><tbody>${rows}</tbody></table>${more}</td></tr>`;
+    }
+    // 最近一次下载落在哪、文件结果如何、发布过几次；没有记录的旧下载不显示。
+    function aggregateDestination(pkg){
+      const parts = [];
+      if (pkg.last_saved_dir !== null && pkg.last_saved_dir !== undefined)
+        parts.push(`<span><em>目录</em><code>${escapeHtml(pkg.last_saved_dir||'/')}</code></span>`);
+      if (pkg.last_success_file_count !== null && pkg.last_success_file_count !== undefined){
+        const failed = Number(pkg.last_failed_file_count)||0;
+        parts.push(`<span class="nums"><em>文件</em>${Number(pkg.last_success_file_count)||0} 成功 · ${Number(pkg.last_uploaded_file_count)||0} 已上传${failed?` · ${failed} 失败`:''}</span>`);
+      }
+      if (Number(pkg.delivered_count)>0) parts.push(`<span class="nums"><em>发布</em>${Number(pkg.delivered_count)} 次</span>`);
+      return parts.length ? `<div class="aggregate-destination">${parts.join('')}</div>` : '';
     }
     function renderAggregatePackages(){
       const rows = $('#aggregate_package_rows');
       if (!state.aggregate.items.length){
-        rows.innerHTML = '<tr><td colspan="10" class="text-muted" style="padding:32px;text-align:center">当前筛选没有资源包</td></tr>';
+        rows.innerHTML = '<tr><td colspan="11" class="text-muted" style="padding:32px;text-align:center">当前筛选没有资源包</td></tr>';
       } else {
         rows.innerHTML = state.aggregate.items.map(pkg=>{
           const id = Number(pkg.id), expanded = Boolean(state.aggregate.expandedItems[id]);
-          const directDownload = pkg.current_download_status==='never' && pkg.selectable
-            ? `<button type="button" class="btn btn-secondary aggregate-package-download" data-aggregate-download="${id}">下载</button>`
+          const spec = packageResult(pkg);
+          // 重新上传依赖还在的任务记录；其余动作都是为这个包新建一次下载。
+          const action = spec.action==='upload' ? (pkg.last_download_task_alive ? 'upload' : '')
+            : (spec.action && pkg.selectable ? spec.action : '');
+          const directDownload = action
+            ? `<button type="button" class="btn btn-secondary aggregate-package-download" data-aggregate-download="${id}" data-aggregate-mode="${action}">${escapeHtml(spec.actionLabel)}</button>`
             : '<span class="aggregate-package-download-placeholder" aria-hidden="true">下载</span>';
+          const taskId = pkg.last_download_task_id || '';
+          const taskLink = taskId && pkg.last_download_task_alive
+            ? `<button type="button" class="link-button nums" data-open-task="${escapeHtml(taskId)}" data-package="${id}" title="${escapeHtml(taskId)}">${escapeHtml(shortId(taskId))}</button>`
+            : '';
           return `<tr data-aggregate-package="${id}">
             <td><button type="button" class="channel-library-expand" data-aggregate-expand="${id}" aria-expanded="${expanded?'true':'false'}" title="展开媒体明细">${icon('chevron',14)}</button></td>
             <td><input type="checkbox" data-aggregate-select="${id}" ${pkg.selected?'checked':''} ${pkg.selectable?'':'disabled'} aria-label="选择资源包 ${id}"></td>
             <td class="nums">#${id}<br><span class="text-muted">${Number(pkg.source_post_id||pkg.start_message_id)}</span></td>
-            <td>${escapeHtml(pkg.channel_title||'未命名频道')}<br><span class="text-muted">${pkg.package_kind==='comment'?'评论区':'频道消息'}</span></td>
+            <td><button type="button" class="link-button" data-open-channel="${Number(pkg.library_id)}">${escapeHtml(pkg.channel_title||'未命名频道')}</button><br><span class="text-muted">${pkg.package_kind==='comment'?'评论区':'频道消息'}</span></td>
             <td class="channel-library-package-title" title="${escapeHtml(pkg.title||'')}">${escapeHtml(pkg.title||'未命名包')}</td>
             <td>${formatChannelTime(pkg.published_at)}</td><td class="nums">${Number(pkg.media_count)||0}</td>
             <td class="nums">${formatChannelBytes(pkg.known_total_size,Boolean(pkg.size_is_exact))}</td>
             <td>${channelStatusTag(pkg.boundary_status,CHANNEL_BOUNDARY_STATUS)}</td>
-            <td><div class="aggregate-download-status">${channelStatusTag(pkg.current_download_status,CHANNEL_DOWNLOAD_STATUS)}${directDownload}</div></td>
+            <td><div class="aggregate-download-status">${packageResultTag(pkg)}${directDownload}</div></td>
+            <td>${taskLink}</td>
           </tr>${renderAggregateItemRows(id)}`;
         }).join('');
       }
@@ -1944,11 +2003,38 @@
         const combined = append ? [...state.aggregate.items,...(data.items||[])] : (data.items||[]);
         state.aggregate.items = [...new Map(combined.map(item=>[Number(item.id),item])).values()];
         state.aggregate.nextCursor = data.next_cursor || null;
-        if (!append) state.aggregate.expandedItems = {};
+        if (!append){
+          const present = new Set(state.aggregate.items.map(item=>Number(item.id)));
+          state.aggregate.expandedItems = Object.fromEntries(
+            Object.entries(state.aggregate.expandedItems).filter(([id])=>present.has(Number(id))));
+        }
         renderAggregatePackages();
       } catch (error){ showAggregateNotice(error.message,'error'); }
       finally { state.aggregate.loading = false; }
     }
+    const AGGREGATE_COUNT_CHIPS = [['','全部'],['never','未下载'],['queued','排队中'],['downloading','下载中'],['completed','已完成'],['needs_action','需要处理']];
+    function renderAggregateCounts(){
+      const counts = state.aggregate.counts;
+      if (!counts) return;
+      const byResult = counts.by_result || {};
+      const current = $('#aggregate_filter_download_status').value;
+      const value = key => Number(key==='' ? counts.total : key==='needs_action' ? counts.needs_action : byResult[key])||0;
+      $('#aggregate_result_counts').innerHTML = AGGREGATE_COUNT_CHIPS
+        .filter(([key])=>!['queued','downloading'].includes(key) || value(key)>0)
+        .map(([key,label])=>`<button type="button" class="aggregate-count" data-aggregate-result="${key}" aria-pressed="${current===key}"><span>${label}</span><b class="nums">${value(key).toLocaleString('zh-CN')}</b></button>`).join('');
+    }
+    async function loadAggregateCounts(){
+      try {
+        const filters = readAggregateFilters();
+        delete filters.download_result;
+        delete filters.package_id;
+        const params = aggregateQuery(filters);
+        params.delete('page_size');
+        state.aggregate.counts = await channelRequest(`/api/packages/counts?${params}`);
+        renderAggregateCounts();
+      } catch (error){ showAggregateNotice(error.message,'error'); }
+    }
+    function refreshAggregate(){ return Promise.all([loadAggregatePackages(),loadAggregateCounts()]); }
     async function loadAggregateSelection(){
       try {
         const summary = await channelRequest('/api/packages/selection');
@@ -1980,24 +2066,42 @@
       finally { page.loading = false; }
     }
     async function downloadAggregatePackage(packageId,button){
-      const key = (globalThis.crypto&&crypto.randomUUID) ? crypto.randomUUID() : `package-${packageId}-${Date.now()}-${Math.random()}`;
+      const mode = button.dataset.aggregateMode || 'download';
+      const label = button.textContent;
+      const restore = () => { button.disabled = false; button.textContent = label; };
+      const submit = body => channelApiWrite('POST',`/api/packages/${packageId}/download-batch`,body,{
+        'Idempotency-Key':(globalThis.crypto&&crypto.randomUUID) ? crypto.randomUUID() : `package-${packageId}-${Date.now()}-${Math.random()}`,
+      });
       button.disabled = true;
       button.textContent = '提交中';
       try {
-        await channelApiWrite('POST',`/api/packages/${packageId}/download-batch`,{}, {'Idempotency-Key':key});
-        showAggregateNotice(`资源包 #${packageId} 已创建下载任务`);
-        await loadAggregatePackages();
+        if (mode==='upload'){
+          const pkg = state.aggregate.items.find(item=>Number(item.id)===Number(packageId));
+          const result = await postJSON(`/api/tasks/${encodeURIComponent(pkg.last_download_task_id)}/retry`);
+          if (result.error) throw new Error(`重新上传没有提交成功：${result.error}`);
+          showAggregateNotice(`资源包 #${packageId} 已重新排入上传`);
+        } else {
+          let result;
+          try { result = await submit(mode==='incremental' ? {mode:'incremental'} : {}); }
+          catch (error){
+            if (error.code!=='redownload_required') throw error;
+            if (!confirm('这个资源包以前成功下载过，确认重新下载？')){ restore(); return; }
+            result = await submit({redownload:true});
+          }
+          showAggregateNotice(result && result.reason==='no_new_items'
+            ? `资源包 #${packageId} 没有新增文件` : `资源包 #${packageId} 已创建下载任务`);
+        }
+        await refreshAggregate();
       } catch (error){
         showAggregateNotice(error.message,'error');
-        button.disabled = false;
-        button.textContent = '下载';
+        restore();
       }
     }
     async function activateAggregatePackages(){
       try {
         await ensureChannelCsrf();
         await loadAggregateLibraries();
-        await Promise.all([loadAggregatePackages(),loadAggregateSelection()]);
+        await Promise.all([refreshAggregate(),loadAggregateSelection()]);
         const pendingPackageId = Number(state.aggregate.pendingPackageId)||null;
         state.aggregate.pendingPackageId = null;
         if (pendingPackageId && state.aggregate.items.some(item=>Number(item.id)===pendingPackageId)){
@@ -2006,9 +2110,56 @@
         }
       } catch (error){ showAggregateNotice(error.message,'error'); }
     }
-    $('#aggregate_package_filters').addEventListener('submit',e=>{ e.preventDefault(); loadAggregatePackages(); });
+    $('#aggregate_package_filters').addEventListener('submit',e=>{ e.preventDefault(); refreshAggregate(); });
     $('#aggregate_filter_clear').addEventListener('click',()=>{
-      $('#aggregate_package_filters').reset(); showAggregateNotice(''); loadAggregatePackages();
+      $('#aggregate_package_filters').reset(); showAggregateNotice(''); refreshAggregate();
+    });
+    $('#aggregate_result_counts').addEventListener('click',e=>{
+      const chip = e.target.closest('[data-aggregate-result]');
+      if (!chip) return;
+      $('#aggregate_filter_download_status').value = chip.dataset.aggregateResult;
+      $('#aggregate_filter_package_id').value = '';
+      showAggregateNotice('');
+      refreshAggregate();
+    });
+
+    // ── 资源包 / 任务 / 频道 互跳 ──
+    function openAggregatePackage(packageId){
+      $('#aggregate_package_filters').reset();
+      $('#aggregate_filter_package_id').value = String(packageId);
+      state.aggregate.pendingLibraryId = null;
+      state.aggregate.pendingPackageId = Number(packageId);
+      $('#app_tab_packages').click();
+    }
+    function openTaskFromPackage(taskId, packageId){
+      state.pinnedTaskId = taskId;
+      state.selectedTaskId = taskId;
+      state.selectedTaskType = 'channel_library';
+      state.taskFocusPackageId = Number(packageId)||null;
+      $('#app_tab_tasks').click();
+    }
+    function openChannelLibrary(libraryId){
+      state.channel.selectedLibraryId = Number(libraryId);
+      $('#app_tab_channel_library').click();
+      selectChannelLibrary(Number(libraryId));
+    }
+    function openAggregateForResult(result){
+      if (!state.channel.selectedLibraryId) return;
+      $('#aggregate_package_filters').reset();
+      $('#aggregate_filter_download_status').value = result;
+      state.aggregate.pendingLibraryId = state.channel.selectedLibraryId;
+      state.aggregate.pendingPackageId = null;
+      $('#app_tab_packages').click();
+    }
+    document.addEventListener('click',e=>{
+      const pkg = e.target.closest('[data-open-package]');
+      if (pkg){ openAggregatePackage(Number(pkg.dataset.openPackage)); return; }
+      const task = e.target.closest('[data-open-task]');
+      if (task){ openTaskFromPackage(task.dataset.openTask, task.dataset.package); return; }
+      const channel = e.target.closest('[data-open-channel]');
+      if (channel){ openChannelLibrary(channel.dataset.openChannel); return; }
+      const result = e.target.closest('[data-open-result]');
+      if (result) openAggregateForResult(result.dataset.openResult);
     });
     $('#aggregate_package_more').addEventListener('click',()=>loadAggregatePackages({append:true}));
     $('#aggregate_package_rows').addEventListener('click',e=>{
@@ -2159,11 +2310,13 @@
         const failure = item.last_error ? `<br><span class="keyword-history-error" title="${escapeHtml(taskErrorLabel(item.last_error))}">${escapeHtml(taskErrorLabel(item.last_error))}</span>` : '';
         return `<tr>
         <td>${formatChannelTime(item.created_at)}</td><td>${escapeHtml(item.channel_title||'未命名频道')}</td>
-        <td>${escapeHtml(item.package_title||'未命名包')}<br><span class="text-muted nums">#${Number(item.package_id)}</span></td>
+        <td><button type="button" class="link-button" data-open-package="${Number(item.package_id)}">${escapeHtml(item.package_title||'未命名包')}</button><br><span class="text-muted nums">#${Number(item.package_id)}</span></td>
         <td>${item.matched_keywords.map(keyword=>`<span class="tag tag-neutral">${escapeHtml(keyword)}</span>`).join(' ')}</td>
         <td>${statusTag(status)}${queue}
           ${item.progress?`<br><span class="text-muted nums">${processed}/${Number(item.progress.total_count)||0} 已处理 · ${Number(item.progress.failed_count)||0} 失败</span>`:''}${failure}</td>
-        <td class="nums" title="${escapeHtml(item.task_id)}">${escapeHtml(shortId(item.task_id))}</td>
+        <td class="nums" title="${escapeHtml(item.task_id)}">${item.progress
+          ? `<button type="button" class="link-button nums" data-open-task="${escapeHtml(item.task_id)}" data-package="${Number(item.package_id)}">${escapeHtml(shortId(item.task_id))}</button>`
+          : escapeHtml(shortId(item.task_id))}</td>
       </tr>`; }).join('') : '<tr><td colspan="6" class="text-muted" style="padding:32px;text-align:center">暂无监控历史</td></tr>';
     }
     async function selectKeywordGroup(groupId){
@@ -2483,6 +2636,7 @@
       return pollTasks();
     }
     function selectTask(id, type){ state.selectedTaskId=id; state.selectedTaskType=type;
+      if (id !== state.pinnedTaskId){ state.pinnedTaskId = null; state.taskFocusPackageId = null; }
       renderTaskTable(Object.values(state.lastTasksById));
       const t = state.lastTasksById[id]; if (t) renderDetail(t); }
 

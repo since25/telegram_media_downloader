@@ -626,7 +626,7 @@ textarea.input { min-height: 90px; resize: vertical; }
 .channel-section-heading strong { font-family: var(--font-heading); font-size: 15px; }
 .channel-section-heading span { color: var(--color-neutral-600); font-size: 11px; }
 .channel-stat-grid {
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
   border-right: 1px solid var(--color-divider);
   border-bottom: 1px solid var(--color-divider);
   border-left: 1px solid var(--color-divider);
@@ -635,7 +635,7 @@ textarea.input { min-height: 90px; resize: vertical; }
   min-width: 0; padding: 16px;
   border-right: 1px solid var(--color-divider);
 }
-.channel-stat:nth-child(3n) { border-right: 0; }
+.channel-stat:nth-child(4n) { border-right: 0; }
 .channel-stat > span {
   display: block; margin-bottom: 7px;
   color: var(--color-neutral-600); font-size: 11px;
@@ -787,6 +787,27 @@ textarea.input { min-height: 90px; resize: vertical; }
   font-family: var(--font-heading); font-size: 20px; font-weight: 600;
 }
 .aggregate-filters { grid-template-columns: repeat(5, minmax(120px, 1fr)); }
+.link-button {
+  padding: 0; border: 0; background: transparent; color: var(--color-accent);
+  font: inherit; text-align: left; cursor: pointer;
+}
+.link-button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.aggregate-counts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.aggregate-count {
+  display: inline-flex; align-items: baseline; gap: 7px; padding: 5px 10px;
+  border: 1px solid var(--color-divider); background: transparent; color: inherit;
+  font: inherit; font-size: 12px; cursor: pointer;
+}
+.aggregate-count b { font-family: var(--font-heading); font-size: 15px; font-weight: 600; }
+.aggregate-count:hover { background: color-mix(in srgb, var(--color-text) 6%, transparent); }
+.aggregate-count[aria-pressed="true"] { border-color: var(--color-accent); color: var(--color-accent); }
+.aggregate-destination {
+  display: flex; flex-wrap: wrap; gap: 6px 24px; padding: 10px 8px;
+  border-bottom: 1px solid var(--color-divider); font-size: 12px;
+}
+.aggregate-destination em { margin-right: 8px; color: var(--color-neutral-600); font-style: normal; }
+.aggregate-destination code { font-family: ui-monospace, Menlo, monospace; }
+.task-package-focus { background: var(--color-accent-100); box-shadow: inset 3px 0 0 var(--color-accent); }
 .aggregate-channel-filter { grid-column: span 2; grid-row: span 2; }
 .aggregate-channel-filter select { min-height: 86px; }
 .aggregate-package-grid { min-width: 1120px; }

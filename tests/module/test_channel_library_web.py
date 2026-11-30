@@ -2226,7 +2226,7 @@ def test_aggregate_package_and_keyword_monitor_tabs_have_complete_dom_contracts(
     assert "/retry-failures" in html
     assert "全局队列 #" in html
     assert "function renderKeywordProgress" in html
-    assert "pkg.current_download_status==='never'" in html
+    assert "const spec = packageResult(pkg);" in html
     assert 'data-aggregate-download="${id}"' in html
     assert "aggregate-package-download-placeholder" in html
     assert "async function downloadAggregatePackage(packageId,button)" in html

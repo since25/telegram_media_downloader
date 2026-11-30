@@ -167,6 +167,42 @@ Packages referenced by download history are retired as `superseded` so historica
 records remain readable, while unreferenced packages are deleted with their dependent
 selection and media-item rows.
 
+### 资源包的下载结果与去向（2026-11-30）
+
+资源包页以「下载结果」代替笼统的下载状态。`current_download_status` 保持原有 7 个取值不变
+（外部集成与 MCP 继续使用）；页面与新筛选使用派生字段 `download_result`：
+
+| `download_result` | 页面标签 | 来源 | 行内动作 |
+|---|---|---|---|
+| `never` `queued` `downloading` `completed` `outdated` `cancelled` | 同原状态 | `current_download_status` | 未下载 / 已取消：下载；内容已更新：补下新增 |
+| `partial` | 缺文件（有记录时显示「缺 N 个」） | 最近一次尝试为 `completed_with_errors` | 重新下载 |
+| `download_failed` | 下载失败 | 最近一次尝试为 `failed` | 重试 |
+| `disk_full` | 磁盘放不下 | 尝试错误码 `package_exceeds_disk_capacity` | 重试 |
+| `upload_failed` | 上传失败 | 最近一次尝试为 `upload_failed` | 重新上传（仅当任务记录还在） |
+| `not_found` | 源已删除 | 最近一次尝试为 `not_found` | 无 |
+
+细分结果取自持久的批次记录（`channel_download_batch_packages`），不依赖任务历史，任务被清理后
+仍然准确。「需要处理」（`needs_action`）等于 `partial`、`download_failed`、`disk_full`、
+`upload_failed` 四类之和，不含 `not_found`。
+
+行内的下载、重试、重新下载都是为这一个包新建一次单包下载（`POST /api/packages/<id>/download-batch`），
+不依赖原任务；包以前成功下载过时接口返回 `409 redownload_required`，页面确认后带
+`{"redownload": true}` 重发。「重新上传」沿用任务级的 `POST /api/tasks/<task_id>/retry`，
+会重传该任务里所有保留在本地的上传失败文件，所以只在任务记录还在时出现。整包重下不用于
+上传失败的包：本地保留的文件大小一致会被判为已存在而跳过，不会再上传。
+
+每次下载结束时，服务把这次尝试的去向写到批次包记录上：`saved_dir`（保存根目录下的相对目录，
+网盘上是同一相对路径）、`success_file_count`、`uploaded_file_count`、`failed_file_count`。
+这 4 个字段是 `channel_download_batch_packages` 上新增的可空列，启动时幂等补列，不提升
+`SCHEMA_VERSION`，旧版本代码可直接读取同一数据库。启动时会为「任务记录还在但尚未记录」的
+历史尝试补记一次；任务已被清理的历史尝试保持为空，页面不显示去向。记录失败只写日志，不影响下载。
+`saved_dir` 只记录保存根目录之内的相对路径，不包含 `remote_dir`。
+
+资源包页展开一行可看到目录、文件结果和发布次数（`resource_delivery_jobs` 中已完成的交付数；
+清空发布历史后归零）。资源包、任务、频道三页互相可点：资源包行的来源频道和任务号、任务详情和
+关键词命中记录里的资源包名、频道页的「可用资源包」「需要处理」。任务页只列最近更新的 100 个任务，
+点到更早但仍保留的任务时，页面用 `GET /api/task-dashboard?include=<task_id>` 把它带进列表。
+
 Open the Channels tab to submit any accessible message link from a channel or supergroup.
 The link identifies the conversation; the initial scan snapshots the latest visible
 message ID and indexes the complete visible ID range. Each library has a scan mode:
@@ -359,11 +395,18 @@ Channel and scan routes:
 Aggregate package, selection, and download routes:
 
 - `GET /api/packages`: cross-channel package search; accepts repeated or comma-separated
-  `library_ids` plus package filters, `cursor`, and `page_size`.
+  `library_ids` plus package filters, `cursor`, and `page_size`. Package filters also
+  accept `download_result` (any value in the table above except `failed`, or
+  `needs_action`) and `package_id`. Each item adds `download_result`,
+  `last_download_task_alive`, `last_saved_dir`, `last_success_file_count`,
+  `last_uploaded_file_count`, `last_failed_file_count`, and `delivered_count`.
+- `GET /api/packages/counts`: same `library_ids` and package filters (any status filter
+  and `package_id` are ignored); returns `{"total", "needs_action", "by_result"}`.
 - `GET /api/packages/<package_id>/items`: keyset-paginated media metadata.
 - `PUT /api/packages/<package_id>/selection`: `{"selected": true|false}`.
 - `POST /api/packages/<package_id>/download-batch`: create one exact package batch
-  without changing the current aggregate selection; accepts no fields and requires an
+  without changing the current aggregate selection; accepts optional
+  `{"mode": "full"|"incremental", "redownload": true|false}` and requires an
   `Idempotency-Key`.
 - `POST /api/packages/selection/select-filtered`: package filters plus optional
   `library_ids`.
@@ -492,7 +535,7 @@ To keep small 1 vCPU / 1 GiB servers responsive:
 
 ## APIs
 
-- `GET /api/task-dashboard`: task summary plus current download speed. Each task row and file row now also carries `upload_progress` and `upload_speed` (task rows aggregate upload progress across their files).
+- `GET /api/task-dashboard`: task summary plus current download speed. Optional `include=<task_id>` appends that retained task when it falls outside the listed 100. Each task row and file row now also carries `upload_progress` and `upload_speed` (task rows aggregate upload progress across their files).
 - `GET /api/tasks`: task summaries.
 - `GET /get_download_list?already_down=true|false`: live transfer rows keyed by
   `task_id`, `chat`, and message `id`; existing filename, size, progress, speed, and

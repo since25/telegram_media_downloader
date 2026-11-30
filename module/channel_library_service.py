@@ -257,6 +257,7 @@ class ChannelLibraryService:
             self.dispatch_pending_batches()
             self.reconcile_channel_task_restarts()
             self.reconcile_download_batches()
+            self._backfill_package_file_outcomes()
             self._wake_event = asyncio.Event()
             self._cron_wake_event = asyncio.Event()
             self._telegram_request_finished = asyncio.Event()
@@ -826,6 +827,9 @@ class ChannelLibraryService:
                         int(package["package_id"]),
                         "completed",
                     )
+                    self._record_package_file_outcome(
+                        task_id, int(batch["id"]), int(package["package_id"])
+                    )
                     reservation = self._retained_upload_reservations.pop(
                         f"{batch['id']}:{package['package_id']}", None
                     )
@@ -1175,6 +1179,102 @@ class ChannelLibraryService:
                     LOGGER.exception(
                         "Unable to remove failed package file %s", file_path
                     )
+
+    def _package_file_outcome(
+        self, task_id: str, batch_id: int, package_id: int
+    ) -> dict:
+        """Summarize where one package's files landed and how they ended."""
+
+        save_root = os.path.realpath(str(getattr(self.app, "save_path", ".")))
+        keys = [
+            str(item.get("source_message_id") or item["message_id"])
+            for item in self.store.get_download_batch_package_items(
+                batch_id, package_id
+            )
+        ]
+        directories = set()
+        success = uploaded = failed = 0
+        for file_snapshot in self.task_store.get_files(task_id, keys).values():
+            status = file_snapshot.status
+            if status in {
+                FileStatus.DOWNLOADED,
+                FileStatus.UPLOADED,
+                FileStatus.SKIPPED,
+            }:
+                success += 1
+            if status == FileStatus.UPLOADED:
+                uploaded += 1
+            if status in {FileStatus.FAILED, FileStatus.UPLOAD_FAILED}:
+                failed += 1
+            raw_path = file_snapshot.save_path or ""
+            if not raw_path or status == FileStatus.FAILED:
+                continue
+            directory = os.path.dirname(os.path.realpath(raw_path))
+            try:
+                inside = os.path.commonpath((save_root, directory)) == save_root
+            except ValueError:
+                inside = False
+            if inside:
+                directories.add(os.path.relpath(directory, save_root))
+        saved_dir = None
+        if directories:
+            saved_dir = (
+                next(iter(directories))
+                if len(directories) == 1
+                else os.path.commonpath(sorted(directories))
+            )
+            if saved_dir == ".":
+                saved_dir = ""
+        return {
+            "saved_dir": saved_dir,
+            "success_file_count": success,
+            "uploaded_file_count": uploaded,
+            "failed_file_count": failed,
+        }
+
+    def _record_package_file_outcome(
+        self, task_id: Any, batch_id: int, package_id: int
+    ) -> None:
+        """Persist a package's destination so it outlives pruned task history.
+
+        This is bookkeeping for the package page only; it must never fail the
+        download that it describes.
+        """
+
+        try:
+            if not self.task_store.has_task(task_id):
+                return
+            self.store.record_download_batch_package_files(
+                int(batch_id),
+                int(package_id),
+                **self._package_file_outcome(
+                    str(task_id), int(batch_id), int(package_id)
+                ),
+            )
+        except Exception:  # pylint: disable=broad-except
+            LOGGER.exception(
+                "Unable to record file outcome for package %s in batch %s",
+                package_id,
+                batch_id,
+            )
+
+    def _backfill_package_file_outcomes(self) -> int:
+        """Record destinations for finished attempts whose task is still kept."""
+
+        recorded = 0
+        try:
+            for row in self.store.list_download_batch_packages_missing_files():
+                if not self.task_store.has_task(row["task_id"]):
+                    continue
+                self._record_package_file_outcome(
+                    row["task_id"], row["batch_id"], row["package_id"]
+                )
+                recorded += 1
+        except Exception:  # pylint: disable=broad-except
+            LOGGER.exception("Unable to backfill package file outcomes")
+        if recorded:
+            LOGGER.info("Backfilled file outcomes for %s package attempts", recorded)
+        return recorded
 
     def _cancel_unfinished_download_batch(self, batch_id: int) -> None:
         header = self.store.get_download_batch_header(batch_id)
@@ -1607,6 +1707,9 @@ class ChannelLibraryService:
                     attempt_packages[attempt_id],
                     status,
                     last_error=last_error,
+                )
+                self._record_package_file_outcome(
+                    batch["task_id"], batch_id, attempt_packages[attempt_id]
                 )
                 if last_error:
                     self._label_failed_files(

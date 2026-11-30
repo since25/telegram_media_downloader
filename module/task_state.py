@@ -727,6 +727,27 @@ class TaskStateStore:
             task = self._active.get(task_key) or self._completed.get(task_key)
             return task.clone() if task is not None else None
 
+    def has_task(self, task_id: Any) -> bool:
+        """Return whether a task is still retained, without cloning its files."""
+
+        task_key = str(task_id)
+        with self._lock:
+            return task_key in self._active or task_key in self._completed
+
+    def get_files(self, task_id: Any, message_ids) -> dict:
+        """Return snapshots of selected files only, never the whole task."""
+
+        task_key = str(task_id)
+        with self._lock:
+            task = self._active.get(task_key) or self._completed.get(task_key)
+            if task is None:
+                return {}
+            return {
+                str(message_id): task.files[str(message_id)].clone()
+                for message_id in message_ids
+                if str(message_id) in task.files
+            }
+
     def remove_task(self, task_id: Any) -> bool:
         task_key = str(task_id)
         with self._lock:

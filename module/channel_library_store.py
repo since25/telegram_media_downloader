@@ -8,7 +8,7 @@ import os
 import sqlite3
 import time
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as dataclass_replace
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence, Union
 
@@ -50,6 +50,35 @@ PACKAGE_DOWNLOAD_STATUSES = frozenset(
         "cancelled",
     }
 )
+# 资源包页用的细分结果：把笼统的 failed 按最近一次下载尝试拆开。
+PACKAGE_FAILED_RESULTS = frozenset(
+    {"partial", "upload_failed", "download_failed", "disk_full", "not_found"}
+)
+# 用户还能处理的失败；not_found 的源消息已删除，无事可做。
+PACKAGE_ACTIONABLE_RESULTS = ("partial", "upload_failed", "download_failed", "disk_full")
+PACKAGE_RESULT_NEEDS_ACTION = "needs_action"
+PACKAGE_RESULT_FILTERS = (
+    (PACKAGE_DOWNLOAD_STATUSES - {"failed"})
+    | PACKAGE_FAILED_RESULTS
+    | {PACKAGE_RESULT_NEEDS_ACTION}
+)
+PACKAGE_RESULT_SQL = """
+    CASE WHEN p.current_download_status != 'failed'
+         THEN p.current_download_status
+         ELSE COALESCE((
+             SELECT CASE
+                 WHEN bp.status = 'completed_with_errors' THEN 'partial'
+                 WHEN bp.status = 'upload_failed' THEN 'upload_failed'
+                 WHEN bp.status = 'not_found' THEN 'not_found'
+                 WHEN bp.last_error = 'package_exceeds_disk_capacity'
+                     THEN 'disk_full'
+                 ELSE 'download_failed' END
+             FROM channel_download_batch_packages AS bp
+             JOIN channel_download_batches AS b ON b.id = bp.batch_id
+             WHERE b.task_id = p.last_download_task_id
+               AND bp.package_id = p.id
+         ), 'download_failed') END
+"""
 SCAN_FAILURE_STATUSES = frozenset({"open", "repairing", "resolved"})
 DOWNLOAD_DISPATCH_STATUSES = frozenset({"pending_dispatch", "dispatched"})
 DOWNLOAD_ATTEMPT_TERMINAL_STATUSES = frozenset(
@@ -131,6 +160,8 @@ class PackageFilter:
     size_max: Optional[int] = None
     include_unknown_size: bool = False
     download_status: Optional[str] = None
+    download_result: Optional[str] = None
+    package_id: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -903,6 +934,12 @@ class ChannelLibraryStore:
                 "package_kind TEXT NOT NULL DEFAULT 'channel'",
                 "source_chat_id INTEGER",
                 "source_post_id INTEGER",
+                # 这次下载落在保存根目录下的哪个子目录、各有多少文件成功/已上传/失败；
+                # 任务历史被清理后仍能回答「存到哪、传到哪」。旧记录为 NULL。
+                "saved_dir TEXT",
+                "success_file_count INTEGER",
+                "uploaded_file_count INTEGER",
+                "failed_file_count INTEGER",
             ):
                 column_name = column_sql.split()[0]
                 if column_name not in batch_package_columns:
@@ -1393,6 +1430,16 @@ class ChannelLibraryStore:
                     library_id,
                 ),
             ).fetchone()
+            actionable = ", ".join(f"'{name}'" for name in PACKAGE_ACTIONABLE_RESULTS)
+            needs_action_count = connection.execute(
+                f"""
+                SELECT COUNT(*) FROM channel_packages AS p
+                WHERE p.library_id = ? AND p.boundary_status != 'superseded'
+                  AND p.current_download_status = 'failed'
+                  AND ({PACKAGE_RESULT_SQL}) IN ({actionable})
+                """,
+                (library_id,),
+            ).fetchone()[0]
             keyword_distribution = (
                 self._cached_keyword_distribution(
                     connection, library_id, int(library["index_revision"])
@@ -1420,7 +1467,10 @@ class ChannelLibraryStore:
             "library": library_dict,
             "library_version": self.library_version(library_dict),
             "scan": dict(scan) if scan is not None else None,
-            "counts": dict(counts),
+            "counts": {
+                **dict(counts),
+                "needs_action_package_count": int(needs_action_count),
+            },
             "failures": [dict(row) for row in failures],
         }
         if keyword_distribution is not None:
@@ -1831,6 +1881,16 @@ class ChannelLibraryStore:
             and package_filter.download_status not in PACKAGE_DOWNLOAD_STATUSES
         ):
             raise ValueError("Unsupported package download status")
+        if (
+            package_filter.download_result is not None
+            and package_filter.download_result not in PACKAGE_RESULT_FILTERS
+        ):
+            raise ValueError("Unsupported package download result")
+        if package_filter.package_id is not None and (
+            type(package_filter.package_id) is not int
+            or package_filter.package_id < 1
+        ):
+            raise ValueError("package_id must be a positive integer")
         date_from = (
             _normalize_utc_boundary(package_filter.date_from, "date_from")
             if package_filter.date_from is not None
@@ -1886,6 +1946,24 @@ class ChannelLibraryStore:
         if package_filter.download_status is not None:
             predicates.append("p.current_download_status = ?")
             parameters.append(package_filter.download_status)
+        result = package_filter.download_result
+        if result == PACKAGE_RESULT_NEEDS_ACTION:
+            actionable = ", ".join(f"'{name}'" for name in PACKAGE_ACTIONABLE_RESULTS)
+            predicates.append(
+                "p.current_download_status = 'failed' "
+                f"AND ({PACKAGE_RESULT_SQL}) IN ({actionable})"
+            )
+        elif result in PACKAGE_FAILED_RESULTS:
+            predicates.append(
+                f"p.current_download_status = 'failed' AND ({PACKAGE_RESULT_SQL}) = ?"
+            )
+            parameters.append(result)
+        elif result is not None:
+            predicates.append("p.current_download_status = ?")
+            parameters.append(result)
+        if package_filter.package_id is not None:
+            predicates.append("p.id = ?")
+            parameters.append(package_filter.package_id)
         return " AND ".join(predicates), parameters
 
     @classmethod
@@ -2329,6 +2407,7 @@ class ChannelLibraryStore:
             rows = connection.execute(
                 f"""
                 SELECT p.*,
+                       ({PACKAGE_RESULT_SQL}) AS download_result,
                        s.package_revision AS selection_revision,
                        s.selected AS stored_selected,
                        s.invalidation_reason AS stored_invalidation_reason
@@ -2408,11 +2487,20 @@ class ChannelLibraryStore:
                         JOIN channel_download_batches AS b ON b.id = bp.batch_id
                         WHERE b.task_id = p.last_download_task_id
                           AND bp.package_id = p.id) AS last_download_error,
+                       ({PACKAGE_RESULT_SQL}) AS download_result,
+                       lbp.saved_dir AS last_saved_dir,
+                       lbp.success_file_count AS last_success_file_count,
+                       lbp.uploaded_file_count AS last_uploaded_file_count,
+                       lbp.failed_file_count AS last_failed_file_count,
                        s.package_revision AS selection_revision,
                        s.selected AS stored_selected,
                        s.invalidation_reason AS stored_invalidation_reason
                 FROM channel_packages AS p
                 JOIN channel_libraries AS l ON l.id = p.library_id
+                LEFT JOIN channel_download_batches AS lb
+                  ON lb.task_id = p.last_download_task_id
+                LEFT JOIN channel_download_batch_packages AS lbp
+                  ON lbp.batch_id = lb.id AND lbp.package_id = p.id
                 LEFT JOIN channel_package_selections AS s
                   ON s.library_id = p.library_id AND s.package_id = p.id
                 WHERE {predicate}
@@ -2448,6 +2536,41 @@ class ChannelLibraryStore:
             _encode_cursor({"id": int(page_rows[-1]["id"])}) if has_more else None
         )
         return QueryPage(items, next_cursor)
+
+    def count_packages_by_result(
+        self,
+        library_ids: Sequence[int],
+        package_filter: PackageFilter,
+    ) -> dict:
+        """Count packages per fine-grained result, ignoring any status filter."""
+
+        base_filter = dataclass_replace(
+            package_filter,
+            download_status=None,
+            download_result=None,
+            package_id=None,
+        )
+        predicate, parameters = self._aggregate_package_predicate(
+            library_ids, base_filter
+        )
+        with self.connect() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT ({PACKAGE_RESULT_SQL}) AS download_result, COUNT(*) AS total
+                FROM channel_packages AS p
+                WHERE {predicate}
+                GROUP BY download_result
+                """,
+                parameters,
+            ).fetchall()
+        counts = {row["download_result"]: int(row["total"]) for row in rows}
+        return {
+            "total": sum(counts.values()),
+            PACKAGE_RESULT_NEEDS_ACTION: sum(
+                counts.get(name, 0) for name in PACKAGE_ACTIONABLE_RESULTS
+            ),
+            "by_result": counts,
+        }
 
     def get_package(self, package_id: int) -> Optional[dict]:
         with self.connect() as connection:
@@ -3403,6 +3526,54 @@ class ChannelLibraryStore:
         result = dict(batch)
         result["packages"] = packages
         return result
+
+    def record_download_batch_package_files(
+        self,
+        batch_id: int,
+        package_id: int,
+        *,
+        saved_dir: Optional[str],
+        success_file_count: int,
+        uploaded_file_count: int,
+        failed_file_count: int,
+    ) -> None:
+        """Persist where one package attempt landed and how its files ended."""
+
+        with self.connect() as connection:
+            connection.execute(
+                """
+                UPDATE channel_download_batch_packages
+                SET saved_dir = ?, success_file_count = ?,
+                    uploaded_file_count = ?, failed_file_count = ?
+                WHERE batch_id = ? AND package_id = ?
+                """,
+                (
+                    saved_dir,
+                    int(success_file_count),
+                    int(uploaded_file_count),
+                    int(failed_file_count),
+                    int(batch_id),
+                    int(package_id),
+                ),
+            )
+
+    def list_download_batch_packages_missing_files(self) -> list[dict]:
+        """List finished package attempts whose file outcome was never recorded."""
+
+        placeholders = ", ".join("?" for _ in DOWNLOAD_ATTEMPT_TERMINAL_STATUSES)
+        with self.connect() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT bp.batch_id, bp.package_id, b.task_id
+                FROM channel_download_batch_packages AS bp
+                JOIN channel_download_batches AS b ON b.id = bp.batch_id
+                WHERE bp.success_file_count IS NULL
+                  AND bp.status IN ({placeholders})
+                ORDER BY bp.batch_id, bp.ordinal
+                """,
+                tuple(sorted(DOWNLOAD_ATTEMPT_TERMINAL_STATUSES)),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def get_download_batch_header(self, batch_id: int) -> Optional[dict]:
         """Return one batch row without its (potentially huge) package snapshot."""

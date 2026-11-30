@@ -598,6 +598,25 @@ class ResourceBotStore:
             ).fetchall()
         return [dict(row) for row in rows], total
 
+    def count_completed_deliveries(self, package_ids) -> dict:
+        """Return how many completed deliveries each given package has."""
+
+        ids = tuple(dict.fromkeys(int(package_id) for package_id in package_ids))
+        if not ids:
+            return {}
+        placeholders = ", ".join("?" for _ in ids)
+        with self.connect() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT package_id, COUNT(*) AS total
+                FROM resource_delivery_jobs
+                WHERE status = 'completed' AND package_id IN ({placeholders})
+                GROUP BY package_id
+                """,
+                ids,
+            ).fetchall()
+        return {int(row["package_id"]): int(row["total"]) for row in rows}
+
     def delivery_job_summary(self) -> dict:
         """Return status counts and active transfer speeds for the Web page."""
 

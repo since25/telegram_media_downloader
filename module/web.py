@@ -135,6 +135,8 @@ CHANNEL_FILTER_FIELDS = frozenset(
         "size_max",
         "include_unknown_size",
         "download_status",
+        "download_result",
+        "package_id",
     }
 )
 
@@ -518,7 +520,13 @@ def _filter_from_mapping(
         getter = values.get
 
     text_values = {}
-    for field_name in ("q", "date_from", "date_to", "download_status"):
+    for field_name in (
+        "q",
+        "date_from",
+        "date_to",
+        "download_status",
+        "download_result",
+    ):
         value = getter(field_name)
         if value is not None and not isinstance(value, str):
             _invalid_request(f"{field_name} must be a string")
@@ -532,6 +540,7 @@ def _filter_from_mapping(
         "media_count_max",
         "size_min",
         "size_max",
+        "package_id",
     ):
         if query:
             numeric_values[field_name] = _query_int(field_name)
@@ -1176,7 +1185,44 @@ def aggregate_packages():
         )
     except (TypeError, ValueError):
         _invalid_request()
+    # 任务历史只保留最近若干条；页面据此决定任务号能不能点。
+    task_store = _channel_service().task_store
+    for item in page.items:
+        task_id = item.get("last_download_task_id")
+        item["last_download_task_alive"] = bool(task_id) and task_store.has_task(
+            task_id
+        )
+    resource_store = getattr(_active_app(), "resource_bot_store", None)
+    delivered = (
+        resource_store.count_completed_deliveries(
+            [int(item["id"]) for item in page.items]
+        )
+        if resource_store is not None
+        else {}
+    )
+    for item in page.items:
+        item["delivered_count"] = delivered.get(int(item["id"]), 0)
     return jsonify({"items": page.items, "next_cursor": page.next_cursor})
+
+
+@_flask_app.route("/api/packages/counts")
+@login_required
+@_channel_api
+def aggregate_package_counts():
+    """Return package counts per fine-grained download result."""
+
+    _require_no_body()
+    library_ids = _library_ids_from_query()
+    package_filter = _filter_from_mapping(
+        request.args, query=True, extra_fields=frozenset({"library_ids"})
+    )
+    try:
+        counts = _channel_service().store.count_packages_by_result(
+            library_ids, package_filter
+        )
+    except (TypeError, ValueError):
+        _invalid_request()
+    return jsonify(counts)
 
 
 @_flask_app.route("/api/packages/<int:package_id>/items")
@@ -1235,11 +1281,14 @@ def create_aggregate_package_download_batch(package_id: int):
     payload = request.get_json(silent=True)
     if payload is None:
         payload = {}
-    if not isinstance(payload, dict) or set(payload) - {"mode"}:
+    if not isinstance(payload, dict) or set(payload) - {"mode", "redownload"}:
         _invalid_request()
     mode = payload.get("mode", "full")
     if mode not in {"full", "incremental"}:
         _invalid_request("mode must be full or incremental")
+    redownload = payload.get("redownload", False)
+    if type(redownload) is not bool:
+        _invalid_request("redownload must be a boolean")
     idempotency_key = request.headers.get("Idempotency-Key", "").strip()
     if not idempotency_key or len(idempotency_key) > 160:
         _invalid_request("Idempotency-Key is required")
@@ -1251,7 +1300,7 @@ def create_aggregate_package_download_batch(package_id: int):
         batch, created = service.create_download_batch_result(
             int(package["library_id"]),
             idempotency_key,
-            redownload=mode == "incremental",
+            redownload=redownload or mode == "incremental",
             download_mode=mode,
             package_ids=[package_id],
         )
@@ -1864,7 +1913,18 @@ def task_dashboard():
     """Return task dashboard summary for the Web UI."""
 
     app = _active_app()
-    return jsonify(_task_dashboard_payload(app))
+    payload = _task_dashboard_payload(app)
+    # 列表只含最近更新的一批任务；从资源包页点过来的较早任务按需补进列表。
+    included = request.args.get("include")
+    if included and all(task["task_id"] != included for task in payload["tasks"]):
+        task = get_task_store().get_task(included)
+        if task is not None:
+            payload["tasks"].append(
+                task.to_dict(
+                    hide_file_name=bool(getattr(app, "hide_file_name", False))
+                )
+            )
+    return jsonify(payload)
 
 
 @_flask_app.route("/api/tasks")
