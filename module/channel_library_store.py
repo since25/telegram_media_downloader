@@ -2339,8 +2339,13 @@ class ChannelLibraryStore:
                 FROM channel_packages AS p
                 JOIN channel_libraries AS l ON l.id = p.library_id
                 WHERE p.boundary_status = 'stable'
-                  AND p.current_download_status = 'never'
-                  AND p.has_successful_attempt = 0
+                  AND (
+                      (p.current_download_status = 'never'
+                       AND p.has_successful_attempt = 0)
+                      -- 下载过但内容已更新的包：由调用方按增量方式补下新增
+                      OR (p.current_download_status = 'outdated'
+                          AND p.has_successful_attempt = 1)
+                  )
                   AND NOT EXISTS (
                       SELECT 1
                       FROM keyword_monitor_history AS h

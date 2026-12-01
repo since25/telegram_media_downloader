@@ -613,7 +613,7 @@ def test_keyword_monitor_batch_preserves_manual_selection_and_records_history(tm
             connection.execute(
                 """
                 UPDATE channel_packages
-                SET current_download_status = 'outdated', has_successful_attempt = 1
+                SET current_download_status = 'completed', has_successful_attempt = 1
                 WHERE library_id = ? AND id = 20
                 """,
                 (library["id"],),
@@ -692,7 +692,7 @@ def test_multiple_keyword_groups_create_one_package_batch_and_separate_histories
             connection.execute(
                 """
                 UPDATE channel_packages
-                SET current_download_status = 'outdated', has_successful_attempt = 1
+                SET current_download_status = 'completed', has_successful_attempt = 1
                 WHERE id = 20
                 """
             )
@@ -713,6 +713,109 @@ def test_multiple_keyword_groups_create_one_package_batch_and_separate_histories
         assert first_history[0]["matched_keywords"] == ["original"]
         assert second_history[0]["matched_keywords"] == ["a"]
         assert service.trigger_keyword_monitors() == []
+    finally:
+        loop.close()
+
+
+def _complete_package_then_mark_outdated(service, library, package_id, new_message_ids):
+    """把包按第 7 版下载完成，再模拟内容更新到第 8 版并追加新媒体。"""
+
+    store = service.store
+    first, _created = store.create_download_batch_result(
+        library["id"],
+        f"manual-full-{package_id}",
+        f"task-manual-full-{package_id}",
+        package_ids=(package_id,),
+    )
+    with store.connect() as connection:
+        connection.execute(
+            """
+            UPDATE channel_download_batch_packages SET status = 'completed'
+            WHERE batch_id = ? AND package_id = ?
+            """,
+            (first["id"], package_id),
+        )
+        connection.execute(
+            "UPDATE channel_download_batches SET status = 'completed' WHERE id = ?",
+            (first["id"],),
+        )
+        connection.execute(
+            """
+            UPDATE channel_packages
+            SET current_download_status = 'outdated', has_successful_attempt = 1,
+                index_revision = 8
+            WHERE id = ?
+            """,
+            (package_id,),
+        )
+        for ordinal, message_id in enumerate(new_message_ids, start=3):
+            connection.execute(
+                """
+                INSERT INTO channel_media_messages (
+                    library_id, message_id, message_date, media_type,
+                    file_name, file_size, raw_fingerprint, first_seen_at, updated_at
+                ) VALUES (?, ?, '2026-07-17T00:00:00+00:00', 'video', ?, 100, ?, 2, 2)
+                """,
+                (library["id"], message_id, f"{message_id}.mp4", f"fp-{message_id}"),
+            )
+            connection.execute(
+                """
+                INSERT INTO channel_package_items (
+                    library_id, package_id, message_id, ordinal, media_type
+                ) VALUES (?, ?, ?, ?, 'video')
+                """,
+                (library["id"], package_id, message_id, ordinal),
+            )
+    return first
+
+
+def test_keyword_monitor_auto_downloads_only_new_media_of_updated_package(tmp_path):
+    service, library, loop = make_download_service(tmp_path)
+    try:
+        group = service.store.save_keyword_monitor_group(
+            "Original A",
+            required_keywords=(),
+            match_keywords=("original a",),
+            blacklist_keywords=(),
+        )
+        first = _complete_package_then_mark_outdated(service, library, 10, (103,))
+
+        batch_ids = service.trigger_keyword_monitors()
+
+        assert len(batch_ids) == 1
+        batch = service.store.get_download_batch(batch_ids[0])
+        assert batch["id"] != first["id"]
+        assert batch["download_mode"] == "incremental"
+        assert [
+            item["message_id"] for item in batch["packages"][0]["items"]
+        ] == [103]
+        history = service.store.list_keyword_monitor_history(group["id"]).items
+        assert [(row["package_id"], row["batch_id"]) for row in history] == [
+            (10, batch["id"])
+        ]
+        # 同一版本只自动补一次（重启后再触发也一样，靠持久化的命中记录判断）
+        assert service.trigger_keyword_monitors() == []
+    finally:
+        loop.close()
+
+
+def test_keyword_monitor_skips_updated_package_without_new_media(tmp_path):
+    service, library, loop = make_download_service(tmp_path)
+    try:
+        group = service.store.save_keyword_monitor_group(
+            "Original A",
+            required_keywords=(),
+            match_keywords=("original a",),
+            blacklist_keywords=(),
+        )
+        first = _complete_package_then_mark_outdated(service, library, 10, ())
+
+        assert service.trigger_keyword_monitors() == []
+        assert [
+            batch["id"] for batch in service.store.list_download_batches(library["id"])
+        ] == [first["id"]]
+        assert service.store.list_keyword_monitor_history(group["id"]).items == []
+        assert service.store.get_package(10)["current_download_status"] == "outdated"
     finally:
         loop.close()
 

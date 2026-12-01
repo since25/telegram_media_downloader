@@ -24,6 +24,7 @@ from module.channel_library_store import (
     RETRYABLE_DOWNLOAD_BATCH_STATUSES,
     ChannelLibraryConfig,
     ChannelLibraryStore,
+    NoIncrementalItemsError,
 )
 from module.download_admission import (
     DiskCapacityExceededError,
@@ -496,14 +497,28 @@ class ChannelLibraryService:
             library_id = int(package["library_id"])
             package_id = int(package["id"])
             package_revision = int(package["index_revision"])
-            key = f"keyword-monitor:{package_id}:r{package_revision}"
+            # 下载过、内容又更新的包只补下新增文件，不整包重下
+            incremental = package["current_download_status"] == "outdated"
+            if incremental:
+                key = f"keyword-monitor-incremental:{package_id}:r{package_revision}"
+            else:
+                key = f"keyword-monitor:{package_id}:r{package_revision}"
             try:
                 batch, created = self.create_download_batch_result(
                     library_id,
                     key,
+                    redownload=incremental,
+                    download_mode="incremental" if incremental else "full",
                     package_ids=(package_id,),
                     keyword_monitor_hits=hit["monitor_hits"],
                 )
+            except NoIncrementalItemsError:
+                # 只是删了媒体或改了文字，没有新文件可补；每轮扫描都会再判断一次，不刷警告
+                LOGGER.debug(
+                    "Keyword monitor found no new media in updated package %s",
+                    package_id,
+                )
+                continue
             except (KeyError, ValueError) as error:
                 LOGGER.warning(
                     "Keyword monitor skipped package %s in library %s: %s",

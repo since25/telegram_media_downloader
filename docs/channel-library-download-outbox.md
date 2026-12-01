@@ -51,6 +51,12 @@ compatibility data but is no longer used by the runtime. Keyword-monitor history
 written in the same transaction as an exact-package batch. Multiple groups may point to
 the same batch/package revision, while each group/package revision remains unique.
 
+关键词监控同时处理「下载过、内容又更新」的包：包状态为 `outdated` 且仍被某个启用中的监控组命中时，
+自动创建 `download_mode = 'incremental'` 的单包批次，只下载上次成功批次之后新增的媒体，
+幂等键为 `keyword-monitor-incremental:<package_id>:r<revision>`。命中记录按包版本唯一，
+所以同一版本只自动补一次，重启后也不会重复。没有新增媒体（例如只删了文件或改了文字）时不建批次，
+包保持「内容已更新」，可以手动处理。没被任何监控组命中的包不会自动补下。
+
 The top-level package interface aggregates rows across channel libraries. Package
 identity remains the database package ID plus its `library_id`; channel title and
 Telegram `chat_id` are source metadata, not package identity based on title. Aggregate
