@@ -874,6 +874,9 @@
       if (state.taskPolling) return;
       state.taskPolling = true;
       try {
+        // 系统指标与任务列表同时取，不等任务列表回来再发。
+        const sysRequest = getJSON('/api/system');
+        sysRequest.catch(()=>{});
         const dash = await getJSON(state.pinnedTaskId
           ? `/api/task-dashboard?include=${encodeURIComponent(state.pinnedTaskId)}`
           : '/api/task-dashboard');
@@ -895,8 +898,7 @@
         }
         if (state.selectedTaskId && state.lastTasksById[state.selectedTaskId])
           renderDetail(state.lastTasksById[state.selectedTaskId], {showLoading:false});
-        const sys = await getJSON('/api/system');
-        renderSystem(sys);
+        renderSystem(await sysRequest);
       } catch (_) {
         // Keep the last successful task and detail render during a transient poll failure.
       } finally {
@@ -2439,11 +2441,12 @@
 
     // ── files (T7): 下载中 / 上传中 / 已完成 three stacked tables ──
     async function pollFiles(){
+      // 这里只用总下载速度，取轻量的速度接口，不拉整份任务列表。
       const [dl, ul, done, dash] = await Promise.all([
         getJSON('/get_download_list?already_down=false'),
         getJSON('/get_upload_list'),
         getJSON('/get_download_list?already_down=true'),
-        getJSON('/api/task-dashboard'),
+        getJSON('/get_download_status'),
       ]);
       $('#nav_total_speed').textContent = '⬇ ' + dash.download_speed;
       $('#dl_total_speed').textContent = dash.download_speed;

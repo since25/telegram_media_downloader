@@ -1924,7 +1924,11 @@ def task_dashboard():
                     hide_file_name=bool(getattr(app, "hide_file_name", False))
                 )
             )
-    return jsonify(payload)
+    # 页面每秒轮询一次：内容没变时回 304，让浏览器沿用上一份，不重传整份列表。
+    response = jsonify(payload)
+    response.headers["Cache-Control"] = "private, no-cache"
+    response.add_etag()
+    return response.make_conditional(request)
 
 
 @_flask_app.route("/api/tasks")

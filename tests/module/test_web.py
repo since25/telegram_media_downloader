@@ -602,6 +602,46 @@ class WebTestCase(unittest.TestCase):
                 payload["tasks"][0]["current_file"]["download_progress"], 50.0
             )
 
+    def test_task_dashboard_skips_body_when_unchanged(self):
+        from module.task_state import TaskStatus, get_task_store
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            app = build_web_test_app(tmp_dir)
+            self.web_module._current_app = app
+            self.web_module._flask_app.config["LOGIN_DISABLED"] = True
+            store = get_task_store()
+            task = store.create_task(
+                task_id=98,
+                source="bot",
+                task_type="package",
+                chat_id=-1001,
+                title="demo",
+                status=TaskStatus.DOWNLOADING,
+                total_count=2,
+            )
+
+            client = self.web_module.get_flask_app().test_client()
+            first = client.get("/api/task-dashboard")
+            etag = first.headers["ETag"]
+            self.assertEqual(first.status_code, 200)
+            self.assertEqual(first.headers["Cache-Control"], "private, no-cache")
+
+            # 内容没变：回 304、不带正文；经过压缩代理后变成弱校验也要认。
+            for sent in (etag, "W/" + etag):
+                unchanged = client.get(
+                    "/api/task-dashboard", headers={"If-None-Match": sent}
+                )
+                self.assertEqual(unchanged.status_code, 304)
+                self.assertEqual(unchanged.get_data(), b"")
+
+            # 内容变了：必须回完整的新数据。
+            store.update_task(task.task_id, total_count=3)
+            changed = client.get(
+                "/api/task-dashboard", headers={"If-None-Match": etag}
+            )
+            self.assertEqual(changed.status_code, 200)
+            self.assertEqual(changed.get_json()["tasks"][0]["total_count"], 3)
+
     def test_task_detail_returns_files(self):
         from module.task_state import FileStatus, TaskStatus, get_task_store
 
