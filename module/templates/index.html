@@ -1709,6 +1709,9 @@
       if (!state.channel.selectedLibraryId) return;
       const libraryId = state.channel.selectedLibraryId;
       const generation = state.channel.generation;
+      // 列表里已有该频道的索引版本，包预览不必等详情回来再取；版本对不上时下面会按详情重取。
+      const listed = state.channel.libraries.find(item=>Number(item.id)===libraryId);
+      if (listed) loadChannelPackagePreview({library:listed});
       let detail;
       try { detail = await channelRequest(`/api/channel-libraries/${libraryId}`); }
       catch (error){
@@ -1742,22 +1745,29 @@
       if (state.channel.polling) return;
       state.channel.polling = true;
       try {
-        await loadChannelLibraries();
-        if (state.channel.selectedLibraryId) await loadChannelDetail();
+        const selected = state.channel.selectedLibraryId;
+        if (selected){
+          // 已选频道的详情与列表同时取；列表发现该频道已不存在时，详情的报错不再提示。
+          const detail = loadChannelDetail().then(()=>null, error=>error);
+          await loadChannelLibraries();
+          const detailError = await detail;
+          if (detailError && state.channel.selectedLibraryId === selected) throw detailError;
+        } else {
+          // 首次进入时列表会自动选中第一个频道并取它的详情，不必再取一遍。
+          await loadChannelLibraries();
+        }
       } catch (error){ showChannelNotice(error.message, 'error'); }
       finally { state.channel.polling = false; }
     }
     async function activateChannelLibrary(){
-      try {
-        await ensureChannelCsrf();
-        try { await loadIncrementalScanSettings(); }
-        catch (error){
-          const status = $('#channel_incremental_scan_status');
-          status.dataset.tone = 'error';
-          status.textContent = `读取失败 · ${error.message}`;
-        }
-        await pollChannelLibraries();
-      } catch (error){ showChannelNotice(error.message, 'error'); }
+      // 读请求不需要令牌：令牌后台预取，扫描设置与频道列表同时发。
+      ensureChannelCsrf().catch(()=>{});
+      loadIncrementalScanSettings().catch(error => {
+        const status = $('#channel_incremental_scan_status');
+        status.dataset.tone = 'error';
+        status.textContent = `读取失败 · ${error.message}`;
+      });
+      await pollChannelLibraries();
     }
 
     $('#channel_incremental_scan_enabled').addEventListener('click', () => {
@@ -2099,9 +2109,18 @@
     }
     async function activateAggregatePackages(){
       try {
-        await ensureChannelCsrf();
-        await loadAggregateLibraries();
-        await Promise.all([refreshAggregate(),loadAggregateSelection()]);
+        // 读请求不需要令牌：令牌后台预取，频道列表与包列表同时发，不再一轮等一轮。
+        ensureChannelCsrf().catch(()=>{});
+        if (state.aggregate.pendingLibraryId){
+          // 从频道库带着指定频道跳过来时，筛选项要先就位，保持先后顺序。
+          await loadAggregateLibraries();
+          await Promise.all([refreshAggregate(),loadAggregateSelection()]);
+        } else {
+          const scopeBefore = readAggregateFilters().library_ids.join(',');
+          await Promise.all([loadAggregateLibraries(),refreshAggregate(),loadAggregateSelection()]);
+          // 已选频道在别处被删掉时筛选范围会变，按新范围重取一次。
+          if (readAggregateFilters().library_ids.join(',') !== scopeBefore) await refreshAggregate();
+        }
         const pendingPackageId = Number(state.aggregate.pendingPackageId)||null;
         state.aggregate.pendingPackageId = null;
         if (pendingPackageId && state.aggregate.items.some(item=>Number(item.id)===pendingPackageId)){
