@@ -2327,3 +2327,72 @@ def test_channel_library_styles_define_responsive_split_workspace():
     assert "@media (max-width: 560px)" in css
     assert ".app-tab-list, .app-tab, .app-nav > button" in css
     assert "flex: 0 0 auto; white-space: nowrap" in css
+
+
+def ready_items_package(env):
+    """一个可以下载的包，含 20、21 两个文件。"""
+
+    library, job = create_library(env, chat_id=-1001, title="Items")
+    package_id = insert_package(env.store, library["id"], 20, media_count=2)
+    insert_package_item(env.store, library["id"], package_id, 20, ordinal=0)
+    insert_package_item(env.store, library["id"], package_id, 21, ordinal=1)
+    with env.store.connect() as connection:
+        connection.execute(
+            "UPDATE channel_libraries SET status = 'ready' WHERE id = ?",
+            (library["id"],),
+        )
+        connection.execute(
+            "UPDATE channel_scan_jobs SET status = 'completed' WHERE id = ?",
+            (job["id"],),
+        )
+    env.service.schedule_download_batch_threadsafe = lambda _batch_id: True
+    return package_id
+
+
+def post_items(env, package_id, payload, key="items-request"):
+    return env.client.post(
+        f"/api/packages/{package_id}/download-batch",
+        json=payload,
+        headers={**csrf_headers(env), "Idempotency-Key": key},
+    )
+
+
+def test_items_mode_downloads_only_listed_files(web_env):
+    package_id = ready_items_package(web_env)
+
+    response = post_items(web_env, package_id, {"mode": "items", "message_ids": [21]})
+
+    assert response.status_code == 202
+    batch = response.get_json()["batch"]
+    assert (batch["download_mode"], batch["item_count"]) == ("items", 1)
+
+
+@pytest.mark.parametrize(
+    "message_ids",
+    [None, [], "21", [21, "20"], [True], [1.5], list(range(1, 2002))],
+)
+def test_items_mode_requires_message_ids(web_env, message_ids):
+    package_id = ready_items_package(web_env)
+    payload = {"mode": "items"}
+    if message_ids is not None:
+        payload["message_ids"] = message_ids
+
+    assert post_items(web_env, package_id, payload).status_code == 400
+
+
+@pytest.mark.parametrize("mode", ["full", "incremental"])
+def test_message_ids_rejected_for_other_modes(web_env, mode):
+    package_id = ready_items_package(web_env)
+
+    response = post_items(web_env, package_id, {"mode": mode, "message_ids": [21]})
+
+    assert response.status_code == 400
+
+
+def test_items_changed_returns_409(web_env):
+    package_id = ready_items_package(web_env)
+
+    response = post_items(web_env, package_id, {"mode": "items", "message_ids": [21, 99]})
+
+    assert response.status_code == 409
+    assert response.get_json()["error_code"] == "items_changed"

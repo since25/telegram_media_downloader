@@ -23,6 +23,7 @@ import utils
 from module.app import Application, TaskNode
 from module.channel_library_store import (
     NoIncrementalItemsError,
+    PackageItemsChangedError,
     PackageFilter,
     RedownloadRequiredError,
     SQLITE_MAX_INTEGER,
@@ -101,6 +102,7 @@ WEB_PRESCAN_MAX_PACKAGES = 100
 WEB_PRESCAN_DEFAULT_BATCH_SIZE = 50
 WEB_PRESCAN_MAX_BATCH_SIZE = 100
 WEB_PRESCAN_BATCH_DELAY_SECONDS = 1
+MAX_ITEMS_PER_BATCH = 2000
 _active_web_prescan_task_id: Optional[str] = None
 _prescan_lock = threading.RLock()
 
@@ -695,7 +697,9 @@ def _batch_summary(batch: dict) -> dict:
         "task_id": batch["task_id"],
         "status": batch["status"],
         "dispatch_status": batch["dispatch_status"],
-        "download_mode": batch.get("download_mode", "full"),
+        "download_mode": (
+            "items" if batch.get("item_scoped") else batch.get("download_mode", "full")
+        ),
         "channel_title": batch["channel_title"],
         "package_count": len(packages),
         "item_count": sum(len(package.get("items", [])) for package in packages),
@@ -1281,11 +1285,27 @@ def create_aggregate_package_download_batch(package_id: int):
     payload = request.get_json(silent=True)
     if payload is None:
         payload = {}
-    if not isinstance(payload, dict) or set(payload) - {"mode", "redownload"}:
+    if not isinstance(payload, dict) or set(payload) - {
+        "mode",
+        "redownload",
+        "message_ids",
+    }:
         _invalid_request()
     mode = payload.get("mode", "full")
-    if mode not in {"full", "incremental"}:
-        _invalid_request("mode must be full or incremental")
+    if mode not in {"full", "incremental", "items"}:
+        _invalid_request("mode must be full, incremental or items")
+    message_ids = payload.get("message_ids")
+    if mode == "items":
+        if (
+            not isinstance(message_ids, list)
+            or not 1 <= len(message_ids) <= MAX_ITEMS_PER_BATCH
+            or any(type(value) is not int for value in message_ids)
+        ):
+            _invalid_request(
+                f"message_ids must list 1 to {MAX_ITEMS_PER_BATCH} integers"
+            )
+    elif "message_ids" in payload:
+        _invalid_request("message_ids requires items mode")
     redownload = payload.get("redownload", False)
     if type(redownload) is not bool:
         _invalid_request("redownload must be a boolean")
@@ -1300,9 +1320,16 @@ def create_aggregate_package_download_batch(package_id: int):
         batch, created = service.create_download_batch_result(
             int(package["library_id"]),
             idempotency_key,
-            redownload=redownload or mode == "incremental",
+            redownload=redownload or mode != "full",
             download_mode=mode,
             package_ids=[package_id],
+            item_message_ids=message_ids,
+        )
+    except PackageItemsChangedError:
+        raise _ChannelApiError(
+            409,
+            "items_changed",
+            "Package no longer contains every requested message",
         )
     except RedownloadRequiredError:
         raise _ChannelApiError(

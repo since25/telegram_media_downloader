@@ -123,6 +123,10 @@ class NoIncrementalItemsError(ValueError):
     """The current package revision has no media absent from completed attempts."""
 
 
+class PackageItemsChangedError(ValueError):
+    """Requested message IDs are no longer part of the current package."""
+
+
 ALLOWED_SCAN_TRANSITIONS = {
     "queued": {"running", "paused_user", "stopped", "failed"},
     "running": {
@@ -924,6 +928,13 @@ class ChannelLibraryStore:
                 connection.execute(
                     "ALTER TABLE channel_download_batches ADD COLUMN source_chat_id INTEGER"
                 )
+            # 只下指定文件的批次。download_mode 的 CHECK 约束改不了，所以单独记一列，
+            # 这类批次的 download_mode 仍写 incremental。
+            if "item_scoped" not in batch_columns:
+                connection.execute(
+                    "ALTER TABLE channel_download_batches "
+                    "ADD COLUMN item_scoped INTEGER NOT NULL DEFAULT 0"
+                )
             batch_package_columns = {
                 row[1]
                 for row in connection.execute(
@@ -940,6 +951,8 @@ class ChannelLibraryStore:
                 "success_file_count INTEGER",
                 "uploaded_file_count INTEGER",
                 "failed_file_count INTEGER",
+                # 排队前包的 current_download_status，补下没补齐时恢复用
+                "previous_status TEXT",
             ):
                 column_name = column_sql.split()[0]
                 if column_name not in batch_package_columns:
@@ -967,6 +980,8 @@ class ChannelLibraryStore:
             for column_sql in (
                 "source_chat_id INTEGER",
                 "source_message_id INTEGER",
+                # downloaded / not_found / failed；没结束或旧记录为 NULL
+                "outcome TEXT",
             ):
                 column_name = column_sql.split()[0]
                 if column_name not in batch_item_columns:
@@ -3090,6 +3105,7 @@ class ChannelLibraryStore:
         auto_download_rule_key: Optional[str] = None,
         matched_keywords: Sequence[str] = (),
         keyword_monitor_hits: Sequence[Mapping[str, object]] = (),
+        item_message_ids: Optional[Sequence[int]] = None,
         now: Optional[float] = None,
     ) -> tuple[dict, bool]:
         """Atomically validate selections and persist one immutable outbox batch."""
@@ -3097,8 +3113,12 @@ class ChannelLibraryStore:
         key = str(idempotency_key or "").strip()
         if not key:
             raise ValueError("Idempotency key is required")
-        if download_mode not in {"full", "incremental"}:
+        if download_mode not in {"full", "incremental", "items"}:
             raise ValueError("Invalid download mode")
+        item_scoped = download_mode == "items"
+        requested_item_ids = {int(value) for value in item_message_ids or ()}
+        if item_scoped != bool(requested_item_ids):
+            raise ValueError("Items mode requires message IDs, other modes forbid them")
         requested_package_ids = None
         monitor_hits: dict[tuple[int, int], list[str]] = {}
         for value in keyword_monitor_hits:
@@ -3131,6 +3151,8 @@ class ChannelLibraryStore:
             )
             if not requested_package_ids:
                 raise ValueError("At least one channel package is required")
+        if item_scoped and len(requested_package_ids or ()) != 1:
+            raise ValueError("Items mode requires exactly one package")
         if auto_download_rule_key is not None and requested_package_ids is None:
             raise ValueError("Auto-download rule requires explicit packages")
         if monitor_hits and requested_package_ids is None:
@@ -3244,7 +3266,8 @@ class ChannelLibraryStore:
                     package_id = int(package["id"])
                     item_rows = connection.execute(
                         """
-                        SELECT i.*, m.source_chat_id, m.source_message_id
+                        SELECT i.*, m.source_chat_id, m.source_message_id,
+                               m.file_size
                         FROM channel_package_items AS i
                         JOIN channel_media_messages AS m
                           ON m.library_id = i.library_id
@@ -3280,6 +3303,16 @@ class ChannelLibraryStore:
                             raise NoIncrementalItemsError(
                                 f"Package {package_id} has no new media items"
                             )
+                    if item_scoped:
+                        item_rows = [
+                            row
+                            for row in item_rows
+                            if int(row["message_id"]) in requested_item_ids
+                        ]
+                        if len(item_rows) != len(requested_item_ids):
+                            raise PackageItemsChangedError(
+                                f"Package {package_id} no longer has every item"
+                            )
                     if not item_rows:
                         raise ValueError("Selected package has no media items")
                     item_rows_by_package[package_id] = item_rows
@@ -3288,9 +3321,9 @@ class ChannelLibraryStore:
                     """
                     INSERT INTO channel_download_batches (
                         library_id, source_chat_id, task_id, idempotency_key,
-                        channel_title, download_mode, allow_redownload,
-                        created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        channel_title, download_mode, item_scoped,
+                        allow_redownload, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         library_id,
@@ -3298,7 +3331,8 @@ class ChannelLibraryStore:
                         task_id,
                         key,
                         library["title"],
-                        download_mode,
+                        "incremental" if item_scoped else download_mode,
+                        1 if item_scoped else 0,
                         1 if allow_redownload else 0,
                         now,
                         now,
@@ -3307,6 +3341,14 @@ class ChannelLibraryStore:
                 batch_id = int(cursor.lastrowid)
                 for package_ordinal, package in enumerate(selected, start=1):
                     package_id = int(package["id"])
+                    item_rows = item_rows_by_package[package_id]
+                    known_total_size = int(package["known_total_size"])
+                    unknown_size_count = int(package["unknown_size_count"])
+                    if item_scoped:
+                        # 磁盘预留只按要下的这几个文件算
+                        sizes = [item["file_size"] for item in item_rows]
+                        known_total_size = sum(int(size) for size in sizes if size)
+                        unknown_size_count = sum(size is None for size in sizes)
                     connection.execute(
                         """
                         INSERT INTO channel_download_batch_packages (
@@ -3314,8 +3356,8 @@ class ChannelLibraryStore:
                             source_chat_id, source_post_id, package_revision,
                             title, start_message_id, end_message_id,
                             known_total_size, unknown_size_count, ordinal,
-                            created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            previous_status, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             batch_id,
@@ -3328,14 +3370,14 @@ class ChannelLibraryStore:
                             package["title"],
                             int(package["start_message_id"]),
                             int(package["end_message_id"]),
-                            int(package["known_total_size"]),
-                            int(package["unknown_size_count"]),
+                            known_total_size,
+                            unknown_size_count,
                             package_ordinal,
+                            package["current_download_status"],
                             now,
                             now,
                         ),
                     )
-                    item_rows = item_rows_by_package[package_id]
                     # Insert this package's items in one round-trip: for a large
                     # selection a per-row loop holds the write lock long enough to
                     # time out a concurrent scan commit.

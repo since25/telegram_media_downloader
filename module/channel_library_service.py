@@ -391,6 +391,7 @@ class ChannelLibraryService:
         auto_download_rule_key: Optional[str] = None,
         matched_keywords: Sequence[str] = (),
         keyword_monitor_hits: Sequence[dict[str, object]] = (),
+        item_message_ids: Optional[Sequence[int]] = None,
     ) -> tuple[dict, bool]:
         """Return dispatched batch plus atomic channel-transaction creation state."""
 
@@ -411,6 +412,7 @@ class ChannelLibraryService:
             auto_download_rule_key=auto_download_rule_key,
             matched_keywords=matched_keywords,
             keyword_monitor_hits=keyword_monitor_hits,
+            item_message_ids=item_message_ids,
         )
         return self._dispatch_download_batch_task(batch), created
 
