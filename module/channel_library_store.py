@@ -2511,7 +2511,16 @@ class ChannelLibraryStore:
                         WHERE b.task_id = p.last_download_task_id
                           AND bp.package_id = p.id) AS last_download_error,
                        ({PACKAGE_RESULT_SQL}) AS download_result,
-                       lbp.saved_dir AS last_saved_dir,
+                       -- 最近一次还没落盘或一个都没下到时，沿用之前的保存位置
+                       CASE WHEN p.last_download_task_id IS NOT NULL
+                            THEN COALESCE(lbp.saved_dir, (
+                                SELECT earlier.saved_dir
+                                FROM channel_download_batch_packages AS earlier
+                                WHERE earlier.library_id = p.library_id
+                                  AND earlier.package_id = p.id
+                                  AND earlier.saved_dir IS NOT NULL
+                                ORDER BY earlier.batch_id DESC LIMIT 1
+                            )) END AS last_saved_dir,
                        lbp.success_file_count AS last_success_file_count,
                        lbp.uploaded_file_count AS last_uploaded_file_count,
                        lbp.failed_file_count AS last_failed_file_count,
@@ -3638,6 +3647,15 @@ class ChannelLibraryStore:
         batch = self.get_download_batch(batch_id)
         if batch is None:
             return None
+        package_ids = [package["package_id"] for package in batch["packages"]]
+        with self.connect() as connection:
+            current_statuses = dict(
+                connection.execute(
+                    "SELECT id, current_download_status FROM channel_packages "
+                    f"WHERE id IN ({', '.join('?' for _ in package_ids)})",
+                    package_ids,
+                ).fetchall()
+            )
         return {
             "id": batch["id"],
             "status": batch["status"],
@@ -3646,6 +3664,9 @@ class ChannelLibraryStore:
                     "package_id": package["package_id"],
                     "status": package["status"],
                     "last_error": package["last_error"],
+                    "current_download_status": current_statuses.get(
+                        package["package_id"]
+                    ),
                     "items": [
                         {
                             "message_id": item["message_id"],
@@ -4219,7 +4240,11 @@ class ChannelLibraryStore:
         package_id: int,
         now: float,
     ) -> None:
-        """只下了几个文件时决定整个包的状态：齐了才算完成，否则恢复原样。"""
+        """只下了几个文件时决定整个包的状态：齐了才算完成，否则恢复原样。
+
+        ``last_downloaded_at`` 说的是整个包，补几个文件不改它：18x 靠它判断
+        「下完还没整理」，改了会让包里其余缺的文件也要多等一次整理。
+        """
 
         library_id = int(batch["library_id"])
         wanted = {
@@ -4246,19 +4271,6 @@ class ChannelLibraryStore:
             """,
             (library_id, package_id),
         ).fetchall()
-        if wanted and wanted <= {int(row[0]) for row in arrived}:
-            connection.execute(
-                """
-                UPDATE channel_packages
-                SET current_download_status = 'completed',
-                    has_successful_attempt = 1,
-                    completed_revision = index_revision,
-                    last_successful_at = ?, last_downloaded_at = ?, updated_at = ?
-                WHERE library_id = ? AND id = ? AND last_download_task_id = ?
-                """,
-                (now, now, now, library_id, package_id, batch["task_id"]),
-            )
-            return
         previous = connection.execute(
             """
             SELECT previous_status FROM channel_download_batch_packages
@@ -4266,6 +4278,30 @@ class ChannelLibraryStore:
             """,
             (batch_id, package_id),
         ).fetchone()[0]
+        if wanted and wanted <= {int(row[0]) for row in arrived}:
+            connection.execute(
+                """
+                UPDATE channel_packages
+                SET current_download_status = 'completed',
+                    has_successful_attempt = 1,
+                    completed_revision = index_revision,
+                    last_successful_at = ?,
+                    last_downloaded_at = CASE
+                        WHEN ? = 'completed' THEN last_downloaded_at ELSE ? END,
+                    updated_at = ?
+                WHERE library_id = ? AND id = ? AND last_download_task_id = ?
+                """,
+                (
+                    now,
+                    previous,
+                    now,
+                    now,
+                    library_id,
+                    package_id,
+                    batch["task_id"],
+                ),
+            )
+            return
         if previous == "never" and any(int(row[1]) == batch_id for row in arrived):
             previous = "failed"
         connection.execute(
@@ -4274,13 +4310,12 @@ class ChannelLibraryStore:
             SET current_download_status = CASE
                     WHEN ? = 'completed' AND completed_revision < index_revision
                     THEN 'outdated' ELSE ? END,
-                last_downloaded_at = ?, updated_at = ?
+                updated_at = ?
             WHERE library_id = ? AND id = ? AND last_download_task_id = ?
             """,
             (
                 previous,
                 previous,
-                now,
                 now,
                 library_id,
                 package_id,

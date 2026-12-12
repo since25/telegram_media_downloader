@@ -411,10 +411,12 @@ Aggregate package, selection, and download routes:
   `{"mode": "items", "message_ids": [<id>, ...]}` downloads only the listed files
   (1 to 2000 of the `message_id` values returned by the items route; comment items are
   negative) into the same folder as a full download. IDs that left the package return
-  `409 items_changed` and nothing is created.
+  `409 items_changed` and nothing is created. A complete local copy left by an earlier
+  failed upload is uploaded instead of skipped.
 - `GET /api/download-batches/<batch_id>/results`: per-file outcome of one batch:
   `downloaded`, `not_found` (Telegram answered that the message is gone), `failed`, or
   `null` while the package has not finished, was cancelled, or predates this record.
+  Each package also carries its `current_download_status`.
 - `POST /api/packages/selection/select-filtered`: package filters plus optional
   `library_ids`.
 - `POST /api/packages/selection/clear` and `GET /api/packages/selection`: clear or

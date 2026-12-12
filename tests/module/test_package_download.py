@@ -289,3 +289,65 @@ def test_unexpected_refetch_error_is_failed_not_skipped(tmp_path):
         assert node.skip_not_found_message_ids == set()
 
     asyncio.run(run_scenario())
+
+
+@pytest.mark.parametrize("upload_existing", [True, False])
+def test_complete_local_file_is_uploaded_only_when_asked(tmp_path, upload_existing):
+    """上次没传上去的完整文件：补下时拿来直接上传，其他下载照旧跳过。"""
+
+    final_path = tmp_path / "final.bin"
+    final_path.write_bytes(b"1234")
+    markers = []
+
+    async def fetch_message(_client, message):
+        return message
+
+    async def get_media_meta(*_args, **_kwargs):
+        return str(final_path), str(tmp_path / "temp.bin"), "octet-stream"
+
+    async def run_scenario():
+        runtime = TransferRuntime(
+            app=SimpleNamespace(
+                loop=asyncio.get_running_loop(), hide_file_name=False
+            ),
+            logger=Mock(),
+            translate=lambda value: value,
+            fetch_message=fetch_message,
+            get_media_meta=get_media_meta,
+            record_message_marker=lambda _node, name, _id: markers.append(name),
+            can_download=lambda *_args: True,
+            is_file=lambda path: path == str(final_path),
+            check_download_finish=lambda *_args: None,
+            move_to_download_path=lambda *_args: None,
+            retry_timed_out=lambda *_args: False,
+            update_download_status=lambda *_args: None,
+            remove_download_result=lambda *_args: None,
+            retry_timeout=0,
+            stall_timeout=600,
+            progress_tracker=TransferProgressTracker(),
+        )
+        return await transfer_media(
+            SimpleNamespace(),
+            SimpleNamespace(
+                id=99, empty=False, document=SimpleNamespace(file_size=4)
+            ),
+            ["document"],
+            {"document": ["all"]},
+            SimpleNamespace(
+                chat_id=-100,
+                skip_not_found_download_task=0,
+                upload_existing_files=upload_existing,
+            ),
+            None,
+            runtime,
+        )
+
+    status, file_name = asyncio.run(run_scenario())
+
+    if upload_existing:
+        assert (status, file_name) == (DownloadStatus.SuccessDownload, str(final_path))
+        assert markers == []
+    else:
+        assert (status, file_name) == (DownloadStatus.SkipDownload, None)
+        assert markers == ["completed_file_skip_message_ids"]
+    assert final_path.read_bytes() == b"1234"

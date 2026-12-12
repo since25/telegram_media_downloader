@@ -1557,6 +1557,7 @@ class ChannelLibraryService:
         )
         node.client = self.client
         node.preserve_task_identity = True
+        node.upload_existing_files = bool(batch.get("item_scoped"))
 
         async def prepare_package(descriptor: Any) -> Any:
             item_snapshots = self.store.get_download_batch_package_items(

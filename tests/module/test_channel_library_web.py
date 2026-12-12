@@ -2424,6 +2424,7 @@ def test_results_endpoint(web_env):
                 "package_id": package_id,
                 "status": "queued",
                 "last_error": None,
+                "current_download_status": "queued",
                 "items": [
                     {"message_id": 20, "outcome": None},
                     {"message_id": 21, "outcome": None},

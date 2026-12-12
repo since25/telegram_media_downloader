@@ -229,6 +229,9 @@ async def transfer_media(
     task_start_time = time.time()
     media_size = 0
     media = None
+    # 上传成功后本地文件会删掉，还留着的就是上次没传上去的。补下时直接拿来上传，
+    # 否则会当成「已下载」跳过，文件永远到不了云盘。
+    upload_existing = getattr(node, "upload_existing_files", False) is True
 
     try:
         message = await runtime.fetch_message(client, message)
@@ -280,6 +283,8 @@ async def transfer_media(
                 return DownloadStatus.SkipDownload, None
             if runtime.is_file(file_name):
                 local_size = os.path.getsize(file_name)
+                if local_size == media_size and upload_existing:
+                    return DownloadStatus.SuccessDownload, file_name
                 if local_size == media_size:
                     runtime.logger.info(
                         f"id={message.id} {ui_file_name} "
@@ -347,6 +352,8 @@ async def transfer_media(
                                 f"{file_name} (size {local_size} != {media_size})"
                             )
                             os.remove(file_name)
+                        elif upload_existing:
+                            return DownloadStatus.SuccessDownload, file_name
                         else:
                             runtime.logger.info(
                                 f"Message[{message_id}] file exists and size is "

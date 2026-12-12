@@ -274,6 +274,7 @@ def run_batch(env, batch, outcomes, *, fetch_fails=False):
     from media_downloader import PackageDownloadResult, PackageMessageResult
 
     async def fake_download(packages, **kwargs):
+        env.last_node = kwargs["parent_node"]
         results = []
         for descriptor in packages:
             package = await kwargs["prepare_package"](descriptor)
@@ -554,3 +555,76 @@ def test_unknown_size_counts_only_requested_files(env):
     env.store.finish_download_batch_package(known["id"], PACKAGE_ID, "failed")
     unknown, _created = create_items(env, [105], key="unknown")
     assert unknown["packages"][0]["unknown_size_count"] == 1
+
+
+def test_only_items_batch_uploads_files_left_behind(env):
+    full, _created = env.service.create_download_batch_result(
+        env.library_id, "full", package_ids=[PACKAGE_ID]
+    )
+    run_batch(env, full, {})
+    assert not getattr(env.last_node, "upload_existing_files", False)
+
+    refill, _created = create_items(env, [101])
+    run_batch(env, refill, {})
+    assert env.last_node.upload_existing_files is True
+
+
+@pytest.mark.parametrize("outcomes", [{103: "failed"}, {}])
+def test_refill_of_completed_package_keeps_download_time(env, outcomes):
+    # 18x 拿这个时间判断「下完还没整理」，补几个文件不能让整个包重新等整理
+    set_package(
+        env,
+        current_download_status="completed",
+        completed_revision=7,
+        last_downloaded_at=111.0,
+    )
+    batch, _created = create_items(env, [103])
+
+    run_batch(env, batch, outcomes)
+
+    assert env.store.get_package(PACKAGE_ID)["last_downloaded_at"] == 111.0
+
+
+def test_refill_that_completes_the_package_updates_download_time(env):
+    set_package(env, last_downloaded_at=111.0)
+    batch, _created = create_items(env, [101, 102, 103, 104, 105])
+
+    run_batch(env, batch, {})
+
+    assert env.store.get_package(PACKAGE_ID)["last_downloaded_at"] > 111.0
+
+
+def test_saved_dir_survives_an_attempt_without_files(env):
+    full, _created = env.service.create_download_batch_result(
+        env.library_id, "full", package_ids=[PACKAGE_ID]
+    )
+    env.store.record_download_batch_package_files(
+        full["id"],
+        PACKAGE_ID,
+        saved_dir="101-Original A",
+        success_file_count=5,
+        uploaded_file_count=5,
+        failed_file_count=0,
+    )
+    env.store.finish_download_batch_package(full["id"], PACKAGE_ID, "completed")
+
+    def listed():
+        page = env.store.list_packages_aggregate([], PackageFilter(package_id=PACKAGE_ID))
+        return page.items[0]["last_saved_dir"]
+
+    batch, _created = create_items(env, [103])
+    assert listed() == "101-Original A"
+    run_batch(env, batch, {103: "failed"})
+    assert listed() == "101-Original A"
+
+
+def test_results_include_current_package_status(env):
+    batch, _created = create_items(env, [101])
+
+    def status():
+        results = env.store.get_download_batch_results(batch["id"])
+        return results["packages"][0]["current_download_status"]
+
+    assert status() == "queued"
+    run_batch(env, batch, {101: "failed"})
+    assert status() == "never"
