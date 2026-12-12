@@ -68,6 +68,8 @@ PACKAGE_RESULT_SQL = """
          ELSE COALESCE((
              SELECT CASE
                  WHEN bp.status = 'completed_with_errors' THEN 'partial'
+                 -- 指定的几个文件都下到了，但整个包还没齐
+                 WHEN bp.status = 'completed' THEN 'partial'
                  WHEN bp.status = 'upload_failed' THEN 'upload_failed'
                  WHEN bp.status = 'not_found' THEN 'not_found'
                  WHEN bp.last_error = 'package_exceeds_disk_capacity'
@@ -95,6 +97,7 @@ RETRYABLE_DOWNLOAD_ATTEMPT_STATUSES = frozenset(
     {"completed_with_errors", "failed", "not_found"}
 )
 RETRYABLE_DOWNLOAD_BATCH_STATUSES = frozenset({"completed_with_errors", "failed"})
+DOWNLOAD_ITEM_OUTCOMES = frozenset({"downloaded", "not_found", "failed"})
 DOWNLOAD_ERROR_CODES = frozenset(
     {
         "telegram_refetch_failed",
@@ -3347,8 +3350,8 @@ class ChannelLibraryStore:
                     if item_scoped:
                         # 磁盘预留只按要下的这几个文件算
                         sizes = [item["file_size"] for item in item_rows]
-                        known_total_size = sum(int(size) for size in sizes if size)
-                        unknown_size_count = sum(size is None for size in sizes)
+                        known_total_size = sum(int(size or 0) for size in sizes)
+                        unknown_size_count = sum((size or 0) <= 0 for size in sizes)
                     connection.execute(
                         """
                         INSERT INTO channel_download_batch_packages (
@@ -3603,6 +3606,63 @@ class ChannelLibraryStore:
                     int(package_id),
                 ),
             )
+
+    def record_download_batch_item_outcomes(
+        self, batch_id: int, package_id: int, outcomes: Mapping[int, str]
+    ) -> None:
+        """Persist each file's result, keyed by its source message ID.
+
+        A file that already arrived stays ``downloaded`` even when a later
+        retry of the same batch fails to fetch it again.
+        """
+
+        if any(value not in DOWNLOAD_ITEM_OUTCOMES for value in outcomes.values()):
+            raise ValueError("Invalid download item outcome")
+        with self.connect() as connection:
+            connection.executemany(
+                """
+                UPDATE channel_download_batch_items SET outcome = ?
+                WHERE batch_id = ? AND package_id = ?
+                  AND COALESCE(source_message_id, message_id) = ?
+                  AND outcome IS NOT 'downloaded'
+                """,
+                [
+                    (outcome, int(batch_id), int(package_id), int(message_id))
+                    for message_id, outcome in outcomes.items()
+                ],
+            )
+
+    def get_download_batch_results(self, batch_id: int) -> Optional[dict]:
+        """Return one batch's per-file outcomes without any file metadata."""
+
+        batch = self.get_download_batch(batch_id)
+        if batch is None:
+            return None
+        return {
+            "id": batch["id"],
+            "status": batch["status"],
+            "packages": [
+                {
+                    "package_id": package["package_id"],
+                    "status": package["status"],
+                    "last_error": package["last_error"],
+                    "items": [
+                        {
+                            "message_id": item["message_id"],
+                            # 重试排队期间，上一次的结果不能当成这次的
+                            "outcome": (
+                                item["outcome"]
+                                if package["status"]
+                                in DOWNLOAD_ATTEMPT_TERMINAL_STATUSES
+                                else None
+                            ),
+                        }
+                        for item in package["items"]
+                    ],
+                }
+                for package in batch["packages"]
+            ],
+        }
 
     def list_download_batch_packages_missing_files(self) -> list[dict]:
         """List finished package attempts whose file outcome was never recorded."""
@@ -4008,6 +4068,10 @@ class ChannelLibraryStore:
                 f"""
                 UPDATE channel_download_batch_packages
                 SET status = 'queued', last_error = NULL,
+                    previous_status = (
+                        SELECT current_download_status FROM channel_packages
+                        WHERE id = channel_download_batch_packages.package_id
+                    ),
                     updated_at = ?, completed_at = NULL
                 WHERE batch_id = ? AND package_id IN ({package_placeholders})
                 """,
@@ -4060,7 +4124,8 @@ class ChannelLibraryStore:
         with self.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             batch = connection.execute(
-                "SELECT task_id, library_id FROM channel_download_batches WHERE id = ?",
+                "SELECT task_id, library_id, item_scoped "
+                "FROM channel_download_batches WHERE id = ?",
                 (batch_id,),
             ).fetchone()
             if batch is None:
@@ -4077,38 +4142,43 @@ class ChannelLibraryStore:
                 raise KeyError(
                     f"Package {package_id} is not in download batch {batch_id}"
                 )
-            connection.execute(
-                """
-                UPDATE channel_packages
-                SET current_download_status = ?,
-                    has_successful_attempt = CASE
-                        WHEN ? = 'completed' THEN 1 ELSE has_successful_attempt END,
-                    completed_revision = CASE
-                        WHEN ? = 'completed' THEN (
-                            SELECT package_revision
-                            FROM channel_download_batch_packages
-                            WHERE batch_id = ? AND package_id = ?
-                        ) ELSE completed_revision END,
-                    last_successful_at = CASE
-                        WHEN ? = 'completed' THEN ? ELSE last_successful_at END,
-                    last_downloaded_at = ?, updated_at = ?
-                WHERE library_id = ? AND id = ? AND last_download_task_id = ?
-                """,
-                (
-                    summary_status,
-                    status,
-                    status,
-                    batch_id,
-                    package_id,
-                    status,
-                    now,
-                    now,
-                    now,
-                    batch["library_id"],
-                    package_id,
-                    batch["task_id"],
-                ),
-            )
+            if batch["item_scoped"]:
+                self._finish_item_scoped_package(
+                    connection, batch, batch_id, package_id, now
+                )
+            else:
+                connection.execute(
+                    """
+                    UPDATE channel_packages
+                    SET current_download_status = ?,
+                        has_successful_attempt = CASE
+                            WHEN ? = 'completed' THEN 1 ELSE has_successful_attempt END,
+                        completed_revision = CASE
+                            WHEN ? = 'completed' THEN (
+                                SELECT package_revision
+                                FROM channel_download_batch_packages
+                                WHERE batch_id = ? AND package_id = ?
+                            ) ELSE completed_revision END,
+                        last_successful_at = CASE
+                            WHEN ? = 'completed' THEN ? ELSE last_successful_at END,
+                        last_downloaded_at = ?, updated_at = ?
+                    WHERE library_id = ? AND id = ? AND last_download_task_id = ?
+                    """,
+                    (
+                        summary_status,
+                        status,
+                        status,
+                        batch_id,
+                        package_id,
+                        status,
+                        now,
+                        now,
+                        now,
+                        batch["library_id"],
+                        package_id,
+                        batch["task_id"],
+                    ),
+                )
             unfinished = connection.execute(
                 """
                 SELECT COUNT(*) FROM channel_download_batch_packages
@@ -4140,6 +4210,83 @@ class ChannelLibraryStore:
                     (batch_status, now, now, batch_id),
                 )
         return self.get_download_batch(batch_id)
+
+    @staticmethod
+    def _finish_item_scoped_package(
+        connection: sqlite3.Connection,
+        batch: sqlite3.Row,
+        batch_id: int,
+        package_id: int,
+        now: float,
+    ) -> None:
+        """只下了几个文件时决定整个包的状态：齐了才算完成，否则恢复原样。"""
+
+        library_id = int(batch["library_id"])
+        wanted = {
+            int(row[0])
+            for row in connection.execute(
+                """
+                SELECT message_id FROM channel_package_items
+                WHERE library_id = ? AND package_id = ?
+                """,
+                (library_id, package_id),
+            )
+        }
+        # 没有逐个结果的旧批次，整包完成就算每个文件都下过
+        arrived = connection.execute(
+            """
+            SELECT item.message_id, item.batch_id
+            FROM channel_download_batch_packages AS attempt
+            JOIN channel_download_batch_items AS item
+              ON item.batch_id = attempt.batch_id
+             AND item.package_id = attempt.package_id
+            WHERE attempt.library_id = ? AND attempt.package_id = ?
+              AND (item.outcome = 'downloaded'
+                   OR (item.outcome IS NULL AND attempt.status = 'completed'))
+            """,
+            (library_id, package_id),
+        ).fetchall()
+        if wanted and wanted <= {int(row[0]) for row in arrived}:
+            connection.execute(
+                """
+                UPDATE channel_packages
+                SET current_download_status = 'completed',
+                    has_successful_attempt = 1,
+                    completed_revision = index_revision,
+                    last_successful_at = ?, last_downloaded_at = ?, updated_at = ?
+                WHERE library_id = ? AND id = ? AND last_download_task_id = ?
+                """,
+                (now, now, now, library_id, package_id, batch["task_id"]),
+            )
+            return
+        previous = connection.execute(
+            """
+            SELECT previous_status FROM channel_download_batch_packages
+            WHERE batch_id = ? AND package_id = ?
+            """,
+            (batch_id, package_id),
+        ).fetchone()[0]
+        if previous == "never" and any(int(row[1]) == batch_id for row in arrived):
+            previous = "failed"
+        connection.execute(
+            """
+            UPDATE channel_packages
+            SET current_download_status = CASE
+                    WHEN ? = 'completed' AND completed_revision < index_revision
+                    THEN 'outdated' ELSE ? END,
+                last_downloaded_at = ?, updated_at = ?
+            WHERE library_id = ? AND id = ? AND last_download_task_id = ?
+            """,
+            (
+                previous,
+                previous,
+                now,
+                now,
+                library_id,
+                package_id,
+                batch["task_id"],
+            ),
+        )
 
     @staticmethod
     def _insert_scan_job(

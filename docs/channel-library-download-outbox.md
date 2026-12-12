@@ -57,6 +57,14 @@ the same batch/package revision, while each group/package revision remains uniqu
 所以同一版本只自动补一次，重启后也不会重复。没有新增媒体（例如只删了文件或改了文字）时不建批次，
 包保持「内容已更新」，可以手动处理。没被任何监控组命中的包不会自动补下。
 
+「只下指定文件」的批次（接口里 `mode = "items"`）在库里记为 `item_scoped = 1`，`download_mode`
+仍写 `incremental`，因为那一列的 CHECK 约束改不了。磁盘预留只按所选文件计算。这类批次结束时：
+包当前的每个文件都下到过，包才变成 `completed`；否则恢复成排队前的状态（`previous_status`），
+排队期间包换了版本的记为 `outdated`，从没下过而这次下到了一部分的记为 `failed`（列表里显示 `partial`）。
+
+每个批次的 `channel_download_batch_items.outcome` 记下单个文件的结果。取消息整体失败时记 `failed`，
+不记 `not_found`；已经 `downloaded` 的不会被后来的重试改掉。
+
 The top-level package interface aggregates rows across channel libraries. Package
 identity remains the database package ID plus its `library_id`; channel title and
 Telegram `chat_id` are source metadata, not package identity based on title. Aggregate

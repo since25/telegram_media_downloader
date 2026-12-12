@@ -2396,3 +2396,44 @@ def test_items_changed_returns_409(web_env):
 
     assert response.status_code == 409
     assert response.get_json()["error_code"] == "items_changed"
+
+
+def test_results_endpoint(web_env):
+    env = web_env
+    package_id = ready_items_package(env)
+    created = post_items(
+        env, package_id, {"mode": "items", "message_ids": [20, 21]}
+    ).get_json()["batch"]
+    route = f"/api/download-batches/{created['id']}/results"
+
+    running = env.client.get(route)
+    env.store.record_download_batch_item_outcomes(
+        created["id"], package_id, {20: "downloaded", 21: "not_found"}
+    )
+    env.store.finish_download_batch_package(
+        created["id"], package_id, "completed_with_errors", "download_failed"
+    )
+    finished = env.client.get(route)
+
+    assert running.status_code == 200
+    assert running.get_json() == {
+        "id": created["id"],
+        "status": "queued",
+        "packages": [
+            {
+                "package_id": package_id,
+                "status": "queued",
+                "last_error": None,
+                "items": [
+                    {"message_id": 20, "outcome": None},
+                    {"message_id": 21, "outcome": None},
+                ],
+            }
+        ],
+    }
+    package = finished.get_json()["packages"][0]
+    assert package["last_error"] == "download_failed"
+    assert [item["outcome"] for item in package["items"]] == ["downloaded", "not_found"]
+    assert env.client.get("/api/download-batches/999/results").status_code == 404
+    env.web._flask_app.config["LOGIN_DISABLED"] = False
+    assert env.client.get(route).status_code in {302, 401}

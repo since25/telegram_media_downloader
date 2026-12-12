@@ -6,7 +6,11 @@ from unittest.mock import patch
 
 import pytest
 
-from module.channel_library_store import ChannelLibraryStore, PackageItemsChangedError
+from module.channel_library_store import (
+    ChannelLibraryStore,
+    PackageFilter,
+    PackageItemsChangedError,
+)
 from tests.test_channel_library_download import make_download_service
 
 PACKAGE_ID = 10
@@ -262,3 +266,291 @@ def test_existing_database_gains_new_columns(tmp_path):
         for table, column in added.items():
             columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
             assert column in columns
+
+
+def run_batch(env, batch, outcomes, *, fetch_fails=False):
+    """跑一个批次；outcomes 是来源编号到单文件状态的对应，其余算下载成功。"""
+
+    from media_downloader import PackageDownloadResult, PackageMessageResult
+
+    async def fake_download(packages, **kwargs):
+        results = []
+        for descriptor in packages:
+            package = await kwargs["prepare_package"](descriptor)
+            await kwargs["on_package_started"](package.attempt_id, package)
+            message_results = {
+                message_id: PackageMessageResult(
+                    message_id, outcomes.get(message_id, "completed")
+                )
+                for message_id in package.expected_message_ids
+            }
+            await kwargs["on_package_finished"](package.attempt_id, message_results)
+            results.append(
+                PackageDownloadResult(
+                    package.attempt_id,
+                    package.package_id,
+                    "completed",
+                    tuple(message_results),
+                    message_results,
+                )
+            )
+        return results
+
+    async def failed_refetch(_descriptor, _message_ids):
+        return None
+
+    with patch("media_downloader.download_prescan_packages", new=fake_download):
+        if fetch_fails:
+            with patch.object(
+                env.service, "_refetch_package_messages", new=failed_refetch
+            ):
+                env.loop.run_until_complete(env.service.run_download_batch(batch["id"]))
+        else:
+            env.loop.run_until_complete(env.service.run_download_batch(batch["id"]))
+
+
+def outcomes_of(env, batch):
+    package = env.store.get_download_batch_results(batch["id"])["packages"][0]
+    return {item["message_id"]: item["outcome"] for item in package["items"]}
+
+
+def set_package(env, **columns):
+    with env.store.connect() as connection:
+        for name, value in columns.items():
+            connection.execute(
+                f"UPDATE channel_packages SET {name} = ? WHERE id = ?",
+                (value, PACKAGE_ID),
+            )
+
+
+def test_results_report_each_file(env):
+    add_items(env.store, env.library_id, [(-900, 900)])
+    batch, _created = create_items(env, [101, 102, 103, -900])
+    assert set(outcomes_of(env, batch).values()) == {None}
+
+    run_batch(
+        env,
+        batch,
+        {102: "not_found", 103: "upload_failed", 900: "completed_file_skip"},
+    )
+
+    assert outcomes_of(env, batch) == {
+        101: "downloaded",
+        102: "not_found",
+        103: "failed",
+        -900: "downloaded",
+    }
+
+
+def test_refetch_failure_is_not_reported_as_not_found(env):
+    batch, _created = create_items(env, [101, 102])
+
+    run_batch(
+        env, batch, {101: "not_found", 102: "not_found"}, fetch_fails=True
+    )
+
+    assert outcomes_of(env, batch) == {101: "failed", 102: "failed"}
+    results = env.store.get_download_batch_results(batch["id"])
+    assert results["packages"][0]["last_error"] == "telegram_refetch_failed"
+
+
+@pytest.mark.parametrize("previous", ["completed", "outdated", "failed"])
+def test_failed_refill_keeps_previous_package_status(env, previous):
+    set_package(
+        env,
+        current_download_status=previous,
+        has_successful_attempt=1,
+        completed_revision=7,
+    )
+    batch, _created = create_items(env, [103])
+
+    run_batch(env, batch, {103: "failed"})
+
+    assert package_status(env) == previous
+    package = env.store.get_package(PACKAGE_ID)
+    assert package["completed_revision"] == 7
+
+
+def test_refill_that_fills_the_last_gap_completes_the_package(env):
+    first, _created = create_items(env, [101, 102, 103], key="first")
+    run_batch(env, first, {})
+    assert package_status(env) == "failed"
+
+    second, _created = create_items(env, [104, 105], key="second")
+    run_batch(env, second, {})
+
+    assert package_status(env) == "completed"
+    package = env.store.get_package(PACKAGE_ID)
+    assert (package["has_successful_attempt"], package["completed_revision"]) == (1, 7)
+
+
+def test_refill_counts_files_from_old_completed_batches(env):
+    # 加 outcome 列之前完成的整包批次没有逐个文件的结果
+    full, _created = env.service.create_download_batch_result(
+        env.library_id, "old-full", package_ids=[PACKAGE_ID]
+    )
+    run_batch(env, full, {})
+    with env.store.connect() as connection:
+        connection.execute("UPDATE channel_download_batch_items SET outcome = NULL")
+    add_items(env.store, env.library_id, [(106, 106)])
+    set_package(env, current_download_status="outdated", index_revision=8)
+    refill, _created = create_items(env, [106])
+
+    run_batch(env, refill, {})
+
+    assert package_status(env) == "completed"
+    assert env.store.get_package(PACKAGE_ID)["completed_revision"] == 8
+
+
+def test_partial_refill_does_not_complete_the_package(env):
+    batch, _created = create_items(env, [101, 102])
+
+    run_batch(env, batch, {102: "failed"})
+
+    assert package_status(env) == "failed"
+
+
+def test_refill_without_any_file_restores_never(env):
+    batch, _created = create_items(env, [101])
+
+    run_batch(env, batch, {101: "failed"})
+
+    assert package_status(env) == "never"
+
+
+def test_package_republished_while_queued_is_outdated(env):
+    set_package(
+        env,
+        current_download_status="completed",
+        has_successful_attempt=1,
+        completed_revision=7,
+    )
+    batch, _created = create_items(env, [103])
+    set_package(env, index_revision=8)
+
+    run_batch(env, batch, {})
+
+    assert package_status(env) == "outdated"
+
+
+def test_cancelled_refill_restores_previous_status(env):
+    set_package(env, current_download_status="completed", completed_revision=7)
+    batch, _created = create_items(env, [103])
+
+    env.loop.run_until_complete(
+        env.service._cancel_download_batch_command(batch["task_id"])
+    )
+
+    assert env.store.get_download_batch(batch["id"])["status"] == "cancelled"
+    assert package_status(env) == "completed"
+
+
+def test_restart_resumes_refill_with_the_same_items(env):
+    batch, _created = create_items(env, [102, 104])
+    env.store.mark_download_batch_package_started(batch["id"], PACKAGE_ID)
+    env.service._requeue_interrupted_download_batch(batch["id"])
+
+    run_batch(env, batch, {})
+
+    assert outcomes_of(env, batch) == {102: "downloaded", 104: "downloaded"}
+    # 下到了一部分，但包还没齐
+    assert package_status(env) == "failed"
+
+
+def test_outcome_write_failure_does_not_fail_the_package(env):
+    batch, _created = create_items(env, [101])
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("占位错误")
+
+    with patch.object(env.store, "record_download_batch_item_outcomes", new=broken):
+        run_batch(env, batch, {})
+
+    assert env.store.get_download_batch(batch["id"])["status"] == "completed"
+
+
+def test_retry_keeps_files_that_already_arrived(env):
+    batch, _created = create_items(env, [101, 102])
+    run_batch(env, batch, {102: "failed"})
+    env.store.retry_download_batch(batch["id"])
+    # 重试排队时旧结果不能当成这次的结果
+    assert outcomes_of(env, batch) == {101: None, 102: None}
+
+    run_batch(env, batch, {101: "failed", 102: "completed"})
+
+    assert outcomes_of(env, batch) == {101: "downloaded", 102: "downloaded"}
+
+
+def test_restart_reconciliation_records_outcomes(env):
+    from module.task_state import FileStatus, TaskStatus
+
+    batch, _created = create_items(env, [101, 102])
+    env.tasks.upsert_file(batch["task_id"], 101, status=FileStatus.UPLOADED)
+    env.tasks.upsert_file(batch["task_id"], 102, status=FileStatus.FAILED)
+    env.tasks.reconcile_task(
+        batch["task_id"], status=TaskStatus.COMPLETED_WITH_ERRORS, error=""
+    )
+
+    env.service.reconcile_download_batches()
+
+    assert outcomes_of(env, batch) == {101: "downloaded", 102: "failed"}
+
+
+def test_results_of_unknown_batch_is_none(env):
+    assert env.store.get_download_batch_results(999) is None
+
+
+def test_upload_retry_updates_outcome(env, tmp_path):
+    from module.task_state import FileStatus
+
+    batch, _created = create_items(env, [101])
+    run_batch(env, batch, {101: "upload_failed"})
+    assert outcomes_of(env, batch) == {101: "failed"}
+    source = tmp_path / "retained.mp4"
+    source.write_bytes(b"x")
+    env.tasks.upsert_file(
+        batch["task_id"],
+        101,
+        status=FileStatus.UPLOAD_FAILED,
+        save_path=str(source),
+    )
+
+    async def upload_file(_path):
+        return True
+
+    env.service.app = SimpleNamespace(
+        loop=env.loop,
+        save_path=str(tmp_path),
+        cloud_drive_config=SimpleNamespace(enable_upload_file=True),
+        upload_file=upload_file,
+    )
+
+    env.loop.run_until_complete(env.service._retry_failed_uploads(batch))
+
+    assert outcomes_of(env, batch) == {101: "downloaded"}
+
+
+def test_incomplete_package_after_good_refill_is_listed_as_partial(env):
+    batch, _created = create_items(env, [101, 102])
+
+    run_batch(env, batch, {})
+
+    page = env.store.list_packages_aggregate([], PackageFilter(download_result="partial"))
+    assert [item["id"] for item in page.items] == [PACKAGE_ID]
+
+
+def test_unknown_size_counts_only_requested_files(env):
+    with env.store.connect() as connection:
+        connection.execute(
+            "UPDATE channel_media_messages SET file_size = NULL WHERE message_id = 105"
+        )
+        connection.execute(
+            "UPDATE channel_packages SET unknown_size_count = 1 WHERE id = ?",
+            (PACKAGE_ID,),
+        )
+
+    known, _created = create_items(env, [101], key="known")
+    assert known["packages"][0]["unknown_size_count"] == 0
+    env.store.finish_download_batch_package(known["id"], PACKAGE_ID, "failed")
+    unknown, _created = create_items(env, [105], key="unknown")
+    assert unknown["packages"][0]["unknown_size_count"] == 1

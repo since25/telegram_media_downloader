@@ -408,6 +408,13 @@ Aggregate package, selection, and download routes:
   without changing the current aggregate selection; accepts optional
   `{"mode": "full"|"incremental", "redownload": true|false}` and requires an
   `Idempotency-Key`.
+  `{"mode": "items", "message_ids": [<id>, ...]}` downloads only the listed files
+  (1 to 2000 of the `message_id` values returned by the items route; comment items are
+  negative) into the same folder as a full download. IDs that left the package return
+  `409 items_changed` and nothing is created.
+- `GET /api/download-batches/<batch_id>/results`: per-file outcome of one batch:
+  `downloaded`, `not_found` (Telegram answered that the message is gone), `failed`, or
+  `null` while the package has not finished, was cancelled, or predates this record.
 - `POST /api/packages/selection/select-filtered`: package filters plus optional
   `library_ids`.
 - `POST /api/packages/selection/clear` and `GET /api/packages/selection`: clear or

@@ -827,6 +827,9 @@ class ChannelLibraryService:
         refreshed = self.task_store.get_task(task_id)
         if refreshed is not None:
             for package in batch["packages"]:
+                self._record_item_outcomes_from_files(
+                    int(batch["id"]), package, refreshed.files
+                )
                 item_files = [
                     refreshed.files.get(
                         str(item.get("source_message_id") or item["message_id"])
@@ -1059,6 +1062,12 @@ class ChannelLibraryService:
                         error = "download_failed"
                 elif task is not None:
                     error = "download_failed"
+                if status != "cancelled":
+                    self._record_item_outcomes_from_files(
+                        int(batch["id"]),
+                        package,
+                        task.files if task is not None else {},
+                    )
                 self.store.finish_download_batch_package(
                     int(batch["id"]),
                     int(package["package_id"]),
@@ -1278,6 +1287,39 @@ class ChannelLibraryService:
                 package_id,
                 batch_id,
             )
+
+    def _record_item_outcomes(
+        self, batch_id: int, package_id: int, outcomes: dict[int, str]
+    ) -> None:
+        """记下每个文件的结果；记不下来只写日志，不影响下载收尾。"""
+
+        try:
+            self.store.record_download_batch_item_outcomes(
+                batch_id, package_id, outcomes
+            )
+        except Exception:  # pylint: disable=broad-except
+            LOGGER.exception(
+                "Unable to record item outcomes for package %s in batch %s",
+                package_id,
+                batch_id,
+            )
+
+    def _record_item_outcomes_from_files(
+        self, batch_id: int, package: dict, files: dict[str, Any]
+    ) -> None:
+        """没有下载回调时，按任务里留下的文件状态补记结果。"""
+
+        arrived = {FileStatus.DOWNLOADED, FileStatus.UPLOADED, FileStatus.SKIPPED}
+        outcomes = {}
+        for item in package["items"]:
+            key = item.get("source_message_id") or item["message_id"]
+            snapshot = files.get(str(key))
+            outcomes[int(key)] = (
+                "downloaded"
+                if snapshot is not None and snapshot.status in arrived
+                else "failed"
+            )
+        self._record_item_outcomes(batch_id, int(package["package_id"]), outcomes)
 
     def _backfill_package_file_outcomes(self) -> int:
         """Record destinations for finished attempts whose task is still kept."""
@@ -1744,6 +1786,20 @@ class ChannelLibraryService:
                         self._cleanup_package_local_files(
                             batch, attempt_packages[attempt_id]
                         )
+                # 取消息本身失败时不能说源已删：那只是这次没取到
+                missing = "failed" if attempt_errors.get(attempt_id) else "not_found"
+                self._record_item_outcomes(
+                    batch_id,
+                    attempt_packages[attempt_id],
+                    {
+                        message_id: (
+                            "downloaded"
+                            if result.status in completed_statuses
+                            else missing if result.status == "not_found" else "failed"
+                        )
+                        for message_id, result in message_results.items()
+                    },
+                )
                 self.store.finish_download_batch_package(
                     batch_id,
                     attempt_packages[attempt_id],

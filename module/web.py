@@ -1358,6 +1358,20 @@ def create_aggregate_package_download_batch(package_id: int):
     )
 
 
+@_flask_app.route("/api/download-batches/<int:batch_id>/results")
+@login_required
+@_channel_api
+def download_batch_results(batch_id: int):
+    """Return per-file outcomes of one download batch."""
+
+    _require_no_body()
+    _require_query_fields()
+    results = _channel_service().store.get_download_batch_results(batch_id)
+    if results is None:
+        raise KeyError(f"Download batch {batch_id} does not exist")
+    return jsonify(results)
+
+
 @_flask_app.route("/api/packages/selection/select-filtered", methods=["POST"])
 @login_required
 @_channel_api
