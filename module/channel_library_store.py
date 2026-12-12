@@ -15,6 +15,12 @@ from typing import Any, Mapping, Optional, Sequence, Union
 import pytz
 from croniter import croniter
 
+from module.package_covers import (
+    COVER_SCHEMA,
+    PackageCoverMixin,
+    PackageExcludedError,
+)
+
 
 SCHEMA_VERSION = 9
 
@@ -323,7 +329,7 @@ class ChannelLibraryConfig:
         )
 
 
-class ChannelLibraryStore:
+class ChannelLibraryStore(PackageCoverMixin):
     """SQLite storage for channel-library state."""
 
     def __init__(self, path: Union[str, Path]):
@@ -606,6 +612,8 @@ class ChannelLibraryStore:
                         ON DELETE CASCADE
                 );
 
+                -- 资源包封面与「不要下载」名单见 module/package_covers.py
+                """ + COVER_SCHEMA + """
                 CREATE TABLE IF NOT EXISTS channel_download_batches (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     library_id INTEGER NOT NULL,
@@ -3250,6 +3258,11 @@ class ChannelLibraryStore:
                         raise ValueError("Channel package does not exist")
                 if not selected:
                     raise ValueError("No channel packages are selected")
+                excluded_ids = self.excluded_among(
+                    [dict(package) for package in selected]
+                )
+                if excluded_ids:
+                    raise PackageExcludedError(excluded_ids)
                 source_chat_ids = {
                     int(package["source_chat_id"] or library["chat_id"])
                     for package in selected

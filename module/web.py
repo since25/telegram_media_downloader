@@ -1,6 +1,7 @@
 """web ui for media download"""
 
 import copy
+import hashlib
 import hmac
 import json
 import logging
@@ -16,13 +17,14 @@ from pathlib import Path
 from typing import Any, Optional
 
 import psutil
-from flask import Flask, jsonify, render_template, request, session
+from flask import Flask, jsonify, make_response, render_template, request, session
 from flask_login import LoginManager, UserMixin, login_required, login_user, logout_user
 
 import utils
 from module.app import Application, TaskNode
 from module.channel_library_store import (
     NoIncrementalItemsError,
+    PackageExcludedError,
     PackageItemsChangedError,
     PackageFilter,
     RedownloadRequiredError,
@@ -1204,8 +1206,10 @@ def aggregate_packages():
         if resource_store is not None
         else {}
     )
+    excluded_ids = set(_channel_service().store.excluded_among(page.items))
     for item in page.items:
         item["delivered_count"] = delivered.get(int(item["id"]), 0)
+        item["excluded"] = int(item["id"]) in excluded_ids
     return jsonify({"items": page.items, "next_cursor": page.next_cursor})
 
 
@@ -1339,6 +1343,13 @@ def create_aggregate_package_download_batch(package_id: int):
         )
     except NoIncrementalItemsError:
         return jsonify({"batch": None, "created": False, "reason": "no_new_items", "mode": mode}), 200
+    except PackageExcludedError as error:
+        raise _ChannelApiError(
+            409,
+            "package_excluded",
+            "Packages marked as not wanted cannot be downloaded: "
+            + ",".join(str(value) for value in error.package_ids),
+        )
     except ValueError:
         raise _ChannelApiError(
             409,
@@ -1486,6 +1497,13 @@ def create_aggregate_download_batches():
             "redownload_required",
             "Selected packages require explicit redownload confirmation",
         )
+    except PackageExcludedError as error:
+        raise _ChannelApiError(
+            409,
+            "package_excluded",
+            "Packages marked as not wanted cannot be downloaded: "
+            + ",".join(str(value) for value in error.package_ids),
+        )
     except ValueError:
         raise _ChannelApiError(
             409,
@@ -1628,6 +1646,13 @@ def create_channel_download_batch(library_id: int):
             "redownload_required",
             "Selected packages require explicit redownload confirmation",
         )
+    except PackageExcludedError as error:
+        raise _ChannelApiError(
+            409,
+            "package_excluded",
+            "Packages marked as not wanted cannot be downloaded: "
+            + ",".join(str(value) for value in error.package_ids),
+        )
     except ValueError:
         raise _ChannelApiError(
             409,
@@ -1645,6 +1670,151 @@ def create_channel_download_batch(library_id: int):
     return jsonify({"batch": _batch_summary(batch), "created": created}), (
         202 if created else 200
     )
+
+
+COVER_BATCH_MAX_IDS = 500
+
+
+def _cover_response(cover: dict):
+    image = cover["image"]
+    response = make_response(image)
+    response.headers["Content-Type"] = cover["mime_type"] or "image/jpeg"
+    response.headers["Cache-Control"] = "private, max-age=86400"
+    response.headers["ETag"] = f'"{hashlib.sha1(image).hexdigest()}"'
+    response.headers["X-Cover-Source"] = "rn"
+    return response.make_conditional(request)
+
+
+def _cover_not_found(reason: str):
+    return (
+        jsonify(
+            {
+                "error_code": "cover_not_found",
+                "message": "No cover is available for this package",
+                "reason": reason,
+            }
+        ),
+        404,
+    )
+
+
+@_flask_app.route("/api/packages/<int:package_id>/cover")
+@login_required
+@_channel_api
+def package_cover(package_id: int):
+    """Return the stored Telegram thumbnail of a package, or 404 with a reason."""
+
+    _require_query_fields()
+    _require_no_body()
+    cover = _channel_service().store.get_package_cover(package_id)
+    if not cover["available"]:
+        return _cover_not_found(cover["reason"])
+    return _cover_response(cover)
+
+
+@_flask_app.route("/api/packages/covers")
+@login_required
+@_channel_api
+def package_covers_availability():
+    """Tell which of the given packages have a stored cover (no image bytes)."""
+
+    _require_query_fields(frozenset({"ids"}))
+    _require_no_body()
+    raw = request.args.get("ids", "")
+    try:
+        ids = [int(part) for part in raw.split(",") if part.strip()]
+    except ValueError:
+        _invalid_request("ids must be comma-separated integers")
+    if not ids or len(ids) > COVER_BATCH_MAX_IDS:
+        _invalid_request(f"ids must list 1 to {COVER_BATCH_MAX_IDS} package ids")
+    result = _channel_service().store.cover_availability(ids)
+    return jsonify({"items": {str(key): value for key, value in result.items()}})
+
+
+@_flask_app.route("/api/package-covers/by-folder")
+@login_required
+@_channel_api
+def package_cover_by_folder():
+    """Return the cover of the newest package whose RN folder name matches."""
+
+    _require_query_fields(frozenset({"folder"}))
+    _require_no_body()
+    folder = request.args.get("folder", "").strip()
+    if not folder or len(folder) > 300:
+        _invalid_request("folder is required")
+    found = _channel_service().store.find_package_covers_by_folder(folder)
+    if not found:
+        return _cover_not_found("package_missing")
+    for entry in found:
+        if entry["available"]:
+            response = _cover_response(entry)
+            response.headers["X-Package-Id"] = str(entry["package_id"])
+            return response
+    return _cover_not_found(found[0]["reason"])
+
+
+@_flask_app.route("/api/package-covers/stats")
+@login_required
+@_channel_api
+def package_cover_stats():
+    _require_query_fields()
+    _require_no_body()
+    return jsonify(_channel_service().store.cover_stats())
+
+
+@_flask_app.route("/api/package-covers/backfill", methods=["POST"])
+@login_required
+@_channel_api
+@_require_csrf
+def package_cover_backfill():
+    """Start a background pass that fetches every missing package cover."""
+
+    _require_empty_command_input()
+    try:
+        started = _channel_service().backfill_package_covers_threadsafe()
+    except RuntimeError:
+        raise _ChannelApiError(
+            503, "service_unavailable", "Channel library service is unavailable"
+        )
+    return jsonify({"started": started}), 202
+
+
+@_flask_app.route("/api/package-exclusions", methods=["GET"])
+@login_required
+@_channel_api
+def package_exclusions_list():
+    _require_query_fields()
+    _require_no_body()
+    items = _channel_service().store.list_package_exclusions()
+    return jsonify({"items": items, "count": len(items)})
+
+
+@_flask_app.route("/api/package-exclusions", methods=["PUT"])
+@login_required
+@_channel_api
+@_require_csrf
+def package_exclusions_replace():
+    """Replace one source's whole not-wanted list (idempotent; empty clears)."""
+
+    payload = _json_object(frozenset({"source", "folders", "package_ids"}))
+    source = payload.get("source")
+    folders = payload.get("folders", [])
+    package_ids = payload.get("package_ids", [])
+    if not isinstance(source, str) or not source.strip():
+        _invalid_request("source is required")
+    if not isinstance(folders, list) or any(not isinstance(v, str) for v in folders):
+        _invalid_request("folders must be a list of strings")
+    if not isinstance(package_ids, list) or any(
+        type(v) is not int or v < 0 for v in package_ids
+    ):
+        _invalid_request("package_ids must be a list of integers")
+    try:
+        result = _channel_service().store.replace_package_exclusions(
+            source, folders, package_ids
+        )
+    except ValueError as error:
+        _invalid_request(str(error))
+    return jsonify(result)
 
 
 @_flask_app.route("/api/keyword-monitor-groups", methods=["GET"])

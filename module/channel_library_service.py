@@ -48,6 +48,14 @@ from module.download_operations import (
     get_compatibility_operations,
 )
 from module.file_cleanup import remove_uploaded_source
+from module.package_covers import (
+    COVER_MAX_BYTES,
+    COVER_STATUS_ERROR,
+    COVER_STATUS_GONE,
+    COVER_STATUS_NONE,
+    COVER_STATUS_OK,
+    sniff_image_mime,
+)
 from module.telegram_activity import get_telegram_activity_gate
 from module.task_state import (
     FileStatus,
@@ -470,8 +478,13 @@ class ChannelLibraryService:
             if not group["enabled"]:
                 continue
             group_id = int(group["id"])
-            for package in self.store.list_keyword_monitor_candidates(group_id):
+            candidates = self.store.list_keyword_monitor_candidates(group_id)
+            # 标了「不要」的包不再自动提交；静默跳过，不每轮刷警告
+            skipped = set(self.store.excluded_among(candidates))
+            for package in candidates:
                 package_id = int(package["id"])
+                if package_id in skipped:
+                    continue
                 package_revision = int(package["index_revision"])
                 hit = package_hits.setdefault(
                     (package_id, package_revision),
@@ -1979,6 +1992,10 @@ class ChannelLibraryService:
                 await self.check_source_access()
             except Exception:  # pragma: no cover - keep future cron ticks alive
                 LOGGER.exception("Scheduled source access check failed")
+            try:
+                await self.collect_package_covers()
+            except Exception:  # pragma: no cover - keep future cron ticks alive
+                LOGGER.exception("Scheduled package cover collection failed")
 
     @staticmethod
     def _next_incremental_scan_at(settings: dict) -> Optional[float]:
@@ -2175,6 +2192,141 @@ class ChannelLibraryService:
                 continue
             self.store.clear_source_error(library_id, source_chat_id)
 
+    async def collect_package_covers(self, limit: int = 300) -> dict:
+        """给还没有封面的资源包取封面：第一条视频（没有就第一张图片）的缩略图。
+
+        同一个来源的消息合并成一次请求；遇到限流立刻停下，下一轮接着取。
+        取不到的原因分开记：消息被删、没有缩略图、暂时失败（最多再试 3 次）。
+        """
+
+        self._require_owner_loop()
+        pending = self.store.list_packages_needing_cover(int(limit))
+        summary = {"examined": len(pending), "ok": 0, "none": 0, "gone": 0,
+                   "error": 0, "stopped": None}
+        by_chat: dict[int, list[dict]] = {}
+        for entry in pending:
+            by_chat.setdefault(int(entry["chat_id"]), []).append(entry)
+        for chat_id, entries in by_chat.items():
+            for start in range(0, len(entries), TELEGRAM_GET_MESSAGES_LIMIT):
+                chunk = entries[start : start + TELEGRAM_GET_MESSAGES_LIMIT]
+                try:
+                    async with self.gate.scan_permit():
+                        messages = await asyncio.wait_for(
+                            self.client.get_messages(
+                                chat_id, [int(e["source_message_id"]) for e in chunk]
+                            ),
+                            timeout=self.refetch_timeout_sec,
+                        )
+                except asyncio.CancelledError:
+                    raise
+                except errors.FloodWait as error:
+                    summary["stopped"] = "flood_wait"
+                    LOGGER.warning("Cover collection stopped by flood wait: %s", error)
+                    return summary
+                except Exception as error:  # noqa: BLE001 - 一个来源出错不影响其他来源
+                    LOGGER.warning(
+                        "Cover fetch of chat %s failed: %s", chat_id, type(error).__name__
+                    )
+                    for entry in chunk:
+                        self.store.save_cover(
+                            entry["library_id"],
+                            entry["message_id"],
+                            COVER_STATUS_ERROR,
+                            error=type(error).__name__,
+                        )
+                        summary["error"] += 1
+                    continue
+                by_id = {
+                    int(message.id): message
+                    for message in normalize_messages(messages)
+                    if message is not None
+                }
+                for entry in chunk:
+                    outcome = await self._store_cover(
+                        entry, by_id.get(int(entry["source_message_id"]))
+                    )
+                    summary[outcome] += 1
+        return summary
+
+    async def _store_cover(self, entry: dict, message: Any) -> str:
+        library_id, message_id = int(entry["library_id"]), int(entry["message_id"])
+        if message is None or getattr(message, "empty", False):
+            self.store.save_cover(library_id, message_id, COVER_STATUS_GONE)
+            return COVER_STATUS_GONE
+        media = getattr(message, "video", None) or getattr(message, "photo", None)
+        thumbs = list(getattr(media, "thumbs", None) or [])
+        target = None
+        if thumbs:
+            target = max(thumbs, key=lambda item: int(getattr(item, "file_size", 0) or 0))
+        elif getattr(message, "photo", None) is not None:
+            # 图片没有单独的缩略图：只在原图不大时直接用原图
+            if int(getattr(media, "file_size", 0) or 0) <= COVER_MAX_BYTES:
+                target = media
+        if media is None or target is None:
+            self.store.save_cover(library_id, message_id, COVER_STATUS_NONE)
+            return COVER_STATUS_NONE
+        try:
+            async with self.gate.scan_permit():
+                downloaded = await asyncio.wait_for(
+                    self.client.download_media(target.file_id, in_memory=True),
+                    timeout=self.refetch_timeout_sec,
+                )
+            data = downloaded.getvalue() if hasattr(downloaded, "getvalue") else None
+        except asyncio.CancelledError:
+            raise
+        except errors.FloodWait:
+            raise
+        except Exception as error:  # noqa: BLE001 - 单个封面失败不影响其他
+            self.store.save_cover(
+                library_id, message_id, COVER_STATUS_ERROR, error=type(error).__name__
+            )
+            return COVER_STATUS_ERROR
+        mime = sniff_image_mime(data) if data else None
+        if not data or mime is None or len(data) > COVER_MAX_BYTES:
+            self.store.save_cover(
+                library_id, message_id, COVER_STATUS_ERROR, error="invalid_image"
+            )
+            return COVER_STATUS_ERROR
+        self.store.save_cover(
+            library_id, message_id, COVER_STATUS_OK, image=data, mime_type=mime
+        )
+        return COVER_STATUS_OK
+
+    def backfill_package_covers_threadsafe(self) -> bool:
+        """后台把所有缺封面的包补完；已有补全任务在跑就不再起。返回是否新起。"""
+
+        if self.owner_loop is None:
+            raise RuntimeError("Channel library service is not running")
+        started = concurrent.futures.Future()
+
+        def start() -> None:
+            running = getattr(self, "_cover_backfill_task", None)
+            if running is not None and not running.done():
+                started.set_result(False)
+                return
+            self._cover_backfill_task = self.owner_loop.create_task(
+                self._run_cover_backfill()
+            )
+            started.set_result(True)
+
+        self.owner_loop.call_soon_threadsafe(start)
+        return started.result(timeout=5)
+
+    async def _run_cover_backfill(self) -> None:
+        try:
+            while not self._stopping:
+                summary = await self.collect_package_covers(limit=200)
+                if summary["stopped"] or summary["examined"] == 0:
+                    return
+                # 全是暂时失败时不原地空转：失败的要隔天才会再进候选
+                if summary["ok"] + summary["none"] + summary["gone"] == 0:
+                    return
+                await self.sleep(1.0)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # pragma: no cover - 后台任务不能把服务带崩
+            LOGGER.exception("Package cover backfill failed")
+
     async def run_incremental_sweep_now(self) -> dict:
         """人工触发一次与 cron 相同的全频道增量清扫，不改动计划本身。"""
 
@@ -2183,6 +2335,10 @@ class ChannelLibraryService:
             return {"queued": [], "blocked": True}
         queued = await self.queue_scheduled_incrementals()
         await self.check_source_access()
+        try:
+            await self.collect_package_covers()
+        except Exception:  # noqa: BLE001 - 封面取不到不影响清扫结果
+            LOGGER.exception("Package cover collection failed")
         return {"queued": queued, "blocked": False}
 
     def queue_repair(

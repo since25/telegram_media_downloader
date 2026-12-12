@@ -1,0 +1,537 @@
+"""资源包封面（给 18x 取）与「不要下载」名单。"""
+
+import asyncio
+import io
+from types import SimpleNamespace
+
+import pytest
+from pyrogram import errors
+
+from module.channel_library_store import PackageExcludedError
+from module.package_covers import package_folder_names, sniff_image_mime
+from tests.module.test_channel_library_web import (  # noqa: F401  (web_env 是夹具)
+    create_library,
+    csrf_headers,
+    insert_package,
+    insert_package_item,
+    web_env,
+)
+from tests.test_channel_library_download import make_download_service
+
+JPEG = b"\xff\xd8\xff\xe0" + b"jpegdata" * 10
+PNG = b"\x89PNG\r\n\x1a\n" + b"pngdata" * 10
+
+
+class CoverClient:
+    """get_messages 按编号返回带缩略图的视频；download_media 按 file_id 返回图片。"""
+
+    def __init__(self):
+        self.gone = set()
+        self.no_thumb = set()
+        self.photos = {}  # message id -> photo file_size
+        self.bad_download = set()
+        self.files = {}
+        self.calls = []
+        self.downloads = []
+        self.flood = False
+
+    async def get_messages(self, chat_id, message_ids):
+        self.calls.append((chat_id, list(message_ids)))
+        if self.flood:
+            raise errors.FloodWait(value=30)
+        out = []
+        for message_id in message_ids:
+            if message_id in self.gone:
+                out.append(SimpleNamespace(id=message_id, empty=True))
+                continue
+            if message_id in self.photos:
+                out.append(
+                    SimpleNamespace(
+                        id=message_id,
+                        empty=False,
+                        video=None,
+                        photo=SimpleNamespace(
+                            file_id=f"photo-{message_id}",
+                            file_size=self.photos[message_id],
+                            thumbs=None,
+                        ),
+                    )
+                )
+                continue
+            thumbs = (
+                []
+                if message_id in self.no_thumb
+                else [
+                    SimpleNamespace(file_id=f"small-{message_id}", file_size=10),
+                    SimpleNamespace(file_id=f"big-{message_id}", file_size=999),
+                ]
+            )
+            out.append(
+                SimpleNamespace(
+                    id=message_id,
+                    empty=False,
+                    video=SimpleNamespace(thumbs=thumbs),
+                    photo=None,
+                )
+            )
+        return out
+
+    async def download_media(self, file_id, in_memory=False):
+        self.downloads.append(file_id)
+        assert in_memory
+        if file_id in self.bad_download:
+            return io.BytesIO(b"<html>error</html>")
+        return io.BytesIO(self.files.get(file_id, JPEG))
+
+
+@pytest.fixture
+def env(tmp_path):
+    client = CoverClient()
+    service, library, loop = make_download_service(tmp_path, client=client)
+    with service.store.connect() as connection:
+        connection.execute(
+            "UPDATE channel_media_messages SET source_message_id = message_id"
+        )
+
+    async def no_wait(_seconds):
+        return None
+
+    service.sleep = no_wait
+    service.owner_loop = loop
+    try:
+        yield SimpleNamespace(
+            client=client, service=service, store=service.store, loop=loop,
+            library_id=library["id"],
+        )
+    finally:
+        loop.close()
+
+
+def collect(env, **kwargs):
+    return env.loop.run_until_complete(env.service.collect_package_covers(**kwargs))
+
+
+# ---- 采集 ----
+
+
+def test_collects_largest_thumbnail_of_first_video_per_package(env):
+    summary = collect(env)
+
+    assert summary["ok"] == 2 and summary["error"] == 0
+    # 两个包的第一条视频是 101 和 201，一次请求取完
+    assert env.client.calls == [(-1001, [201, 101])] or env.client.calls == [
+        (-1001, [101, 201])
+    ]
+    assert sorted(env.client.downloads) == ["big-101", "big-201"]
+    cover = env.store.get_package_cover(10)
+    assert cover["available"] and cover["image"] == JPEG
+    assert cover["mime_type"] == "image/jpeg"
+
+
+def test_second_pass_does_not_refetch(env):
+    collect(env)
+    env.client.calls.clear()
+
+    summary = collect(env)
+
+    assert summary["examined"] == 0
+    assert env.client.calls == []
+
+
+def test_reasons_are_recorded_separately(env):
+    env.client.gone.add(101)
+    env.client.no_thumb.add(201)
+
+    summary = collect(env)
+
+    assert summary["gone"] == 1 and summary["none"] == 1
+    assert env.store.get_package_cover(10) == {
+        "available": False, "reason": "source_deleted",
+    }
+    assert env.store.get_package_cover(20)["reason"] == "no_thumbnail"
+
+
+def test_package_without_video_uses_first_photo(env):
+    with env.store.connect() as connection:
+        connection.execute(
+            "UPDATE channel_package_items SET media_type = 'photo' "
+            "WHERE package_id = 10"
+        )
+        connection.execute(
+            "UPDATE channel_media_messages SET media_type = 'photo' "
+            "WHERE message_id IN (101, 102)"
+        )
+    env.client.photos[101] = 5000
+    env.client.files["photo-101"] = PNG
+
+    collect(env)
+
+    cover = env.store.get_package_cover(10)
+    assert cover["available"] and cover["mime_type"] == "image/png"
+
+
+def test_video_is_preferred_over_an_earlier_photo(env):
+    with env.store.connect() as connection:
+        connection.execute(
+            "UPDATE channel_package_items SET media_type = 'photo' "
+            "WHERE package_id = 10 AND message_id = 101"
+        )
+    item = env.store.cover_item_for_package(10)
+    assert item["message_id"] == 102 and item["media_type"] == "video"
+
+
+def test_oversized_photo_without_thumbnail_gets_no_cover(env):
+    with env.store.connect() as connection:
+        connection.execute(
+            "UPDATE channel_package_items SET media_type = 'photo' "
+            "WHERE package_id = 10"
+        )
+    env.client.photos[101] = 50_000_000
+
+    collect(env)
+
+    assert env.store.get_package_cover(10)["reason"] == "no_thumbnail"
+
+
+def test_non_image_download_is_a_retryable_error_not_a_cover(env):
+    env.client.bad_download.add("big-101")
+
+    summary = collect(env)
+
+    assert summary["error"] == 1 and summary["ok"] == 1
+    assert env.store.get_package_cover(10)["reason"] == "fetch_failed"
+
+
+def test_failed_cover_is_retried_only_after_a_day_and_up_to_three_times(env):
+    env.client.bad_download.add("big-101")
+    collect(env)
+    assert [p["package_id"] for p in env.store.list_packages_needing_cover(10)] == []
+    later = 10**10
+    for attempt in range(2, 4):
+        pending = env.store.list_packages_needing_cover(10, now=later)
+        assert [p["message_id"] for p in pending] == [101]
+        env.store.save_cover(env.library_id, 101, "error", error="x", now=later)
+        later += 10**6
+    # 三次之后不再试
+    assert env.store.list_packages_needing_cover(10, now=later + 10**9) == []
+
+
+def test_flood_wait_stops_the_pass_and_stores_nothing(env):
+    env.client.flood = True
+
+    summary = collect(env)
+
+    assert summary["stopped"] == "flood_wait"
+    assert env.store.get_package_cover(10)["reason"] == "not_collected"
+
+
+def test_get_messages_failure_marks_error_and_keeps_going(env):
+    async def boom(chat_id, ids):
+        raise RuntimeError("network")
+
+    env.client.get_messages = boom
+
+    summary = collect(env)
+
+    assert summary["error"] == 2
+    assert env.store.get_package_cover(10)["reason"] == "fetch_failed"
+
+
+def test_backfill_runs_until_nothing_is_pending(env):
+    async def run():
+        assert env.service.backfill_package_covers_threadsafe  # 存在
+        await env.service._run_cover_backfill()
+
+    env.loop.run_until_complete(run())
+
+    assert env.store.cover_stats()["ok"] == 2
+    assert env.store.cover_stats()["pending_packages"] == 0
+
+
+def test_cover_survives_a_package_being_replaced_by_a_new_id(env):
+    collect(env)
+    with env.store.connect() as connection:
+        connection.execute("PRAGMA foreign_keys = OFF")
+        connection.execute("UPDATE channel_package_items SET package_id = 11 "
+                           "WHERE package_id = 10")
+        connection.execute("UPDATE channel_packages SET id = 11 WHERE id = 10")
+    assert env.store.get_package_cover(11)["available"]
+
+
+def test_sniff_image_mime():
+    assert sniff_image_mime(JPEG) == "image/jpeg"
+    assert sniff_image_mime(PNG) == "image/png"
+    assert sniff_image_mime(b"RIFF1234WEBPxxxx") == "image/webp"
+    assert sniff_image_mime(b"<html>") is None
+
+
+# ---- HTTP：封面 ----
+
+
+def seed_web(env):
+    library, _ = create_library(env)
+    with env.store.connect() as connection:
+        connection.execute(
+            "UPDATE channel_libraries SET status = 'ready' WHERE id = ?",
+            (library["id"],),
+        )
+    first = insert_package(env.store, library["id"], 100, title="示例 资源包")
+    insert_package_item(env.store, library["id"], first, 100)
+    second = insert_package(env.store, library["id"], 200, title="另一个")
+    insert_package_item(env.store, library["id"], second, 200)
+    return library, first, second
+
+
+def test_cover_endpoint_returns_image_with_cache_headers_and_etag(web_env):
+    env = web_env
+    library, first, _second = seed_web(env)
+    env.store.save_cover(library["id"], 100, "ok", image=JPEG, mime_type="image/jpeg")
+
+    response = env.client.get(f"/api/packages/{first}/cover")
+
+    assert response.status_code == 200
+    assert response.data == JPEG
+    assert response.headers["Content-Type"] == "image/jpeg"
+    assert response.headers["X-Cover-Source"] == "rn"
+    assert "max-age" in response.headers["Cache-Control"]
+    again = env.client.get(
+        f"/api/packages/{first}/cover",
+        headers={"If-None-Match": response.headers["ETag"]},
+    )
+    assert again.status_code == 304
+
+
+@pytest.mark.parametrize(
+    "status, reason",
+    [(None, "not_collected"), ("none", "no_thumbnail"), ("gone", "source_deleted"),
+     ("error", "fetch_failed")],
+)
+def test_cover_endpoint_404_names_the_reason(web_env, status, reason):
+    env = web_env
+    library, first, _ = seed_web(env)
+    if status:
+        env.store.save_cover(library["id"], 100, status)
+
+    response = env.client.get(f"/api/packages/{first}/cover")
+
+    assert response.status_code == 404
+    body = response.get_json()
+    assert body["error_code"] == "cover_not_found"
+    assert body["reason"] == reason
+
+
+def test_cover_endpoint_unknown_package_is_404_package_missing(web_env):
+    response = web_env.client.get("/api/packages/999999/cover")
+
+    assert response.status_code == 404
+    assert response.get_json()["reason"] == "package_missing"
+
+
+def test_cover_availability_batch(web_env):
+    env = web_env
+    library, first, second = seed_web(env)
+    env.store.save_cover(library["id"], 100, "ok", image=JPEG, mime_type="image/jpeg")
+
+    response = env.client.get(f"/api/packages/covers?ids={first},{second},424242")
+
+    items = response.get_json()["items"]
+    assert items[str(first)] == {
+        "available": True, "bytes": len(JPEG),
+        "fetched_at": items[str(first)]["fetched_at"],
+    }
+    assert items[str(second)] == {"available": False, "reason": "not_collected"}
+    assert items["424242"] == {"available": False, "reason": "package_missing"}
+
+
+@pytest.mark.parametrize("ids", ["", "a,b", ",".join(str(i) for i in range(501))])
+def test_cover_availability_rejects_bad_ids(web_env, ids):
+    assert web_env.client.get(f"/api/packages/covers?ids={ids}").status_code == 400
+
+
+def test_cover_by_folder_matches_numbered_and_bare_folder_names(web_env):
+    env = web_env
+    library, first, _ = seed_web(env)
+    env.store.save_cover(library["id"], 100, "ok", image=JPEG, mime_type="image/jpeg")
+
+    for name in ("100-示例 资源包", "示例 资源包"):
+        response = env.client.get("/api/package-covers/by-folder", query_string={"folder": name})
+        assert response.status_code == 200, name
+        assert response.data == JPEG
+        assert response.headers["X-Package-Id"] == str(first)
+
+    missing = env.client.get("/api/package-covers/by-folder", query_string={"folder": "没有的"})
+    assert missing.status_code == 404
+    assert missing.get_json()["error_code"] == "cover_not_found"
+    assert env.client.get("/api/package-covers/by-folder").status_code == 400
+
+
+def test_cover_stats_and_backfill_endpoints(web_env):
+    env = web_env
+    library, _first, _second = seed_web(env)
+    env.store.save_cover(library["id"], 100, "ok", image=JPEG, mime_type="image/jpeg")
+    # 夹具里 insert_package_item 不写来源编号，所以没有待取的；统计仍应给出计数
+    stats = env.client.get("/api/package-covers/stats").get_json()
+    assert stats["ok"] == 1 and "pending_packages" in stats
+
+    unavailable = env.client.post("/api/package-covers/backfill", headers=csrf_headers(env))
+    assert unavailable.status_code == 503
+    assert env.client.post("/api/package-covers/backfill").status_code in {400, 403}
+
+
+# ---- 不要下载 ----
+
+
+def test_exclusion_put_replaces_per_source_and_reports_matches(web_env):
+    env = web_env
+    library, first, second = seed_web(env)
+    headers = csrf_headers(env)
+
+    put = env.client.put(
+        "/api/package-exclusions",
+        json={"source": "18x", "folders": ["100-示例 资源包"], "package_ids": [second]},
+        headers=headers,
+    )
+
+    assert put.status_code == 200
+    body = put.get_json()
+    assert body["folders"] == 1 and body["package_ids"] == 1
+    assert body["matched_package_ids"] == sorted([first, second])
+    listed = env.client.get("/api/package-exclusions").get_json()
+    assert listed["count"] == 2
+
+    env.client.put(
+        "/api/package-exclusions", json={"source": "18x", "folders": [], "package_ids": []},
+        headers=headers,
+    )
+    assert env.client.get("/api/package-exclusions").get_json()["count"] == 0
+
+
+def test_exclusion_sources_do_not_overwrite_each_other(web_env):
+    env = web_env
+    headers = csrf_headers(env)
+    env.client.put("/api/package-exclusions",
+                   json={"source": "a", "folders": ["x"]}, headers=headers)
+    env.client.put("/api/package-exclusions",
+                   json={"source": "b", "folders": ["y"]}, headers=headers)
+    env.client.put("/api/package-exclusions",
+                   json={"source": "a", "folders": []}, headers=headers)
+
+    items = env.client.get("/api/package-exclusions").get_json()["items"]
+    assert [(i["source"], i["value"]) for i in items] == [("b", "y")]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"source": ""},
+        {"source": "18x", "folders": "x"},
+        {"source": "18x", "folders": [1]},
+        {"source": "18x", "package_ids": ["1"]},
+        {"source": "18x", "package_ids": [-1]},
+        {"source": "18x", "extra": 1},
+    ],
+)
+def test_exclusion_put_validates_input(web_env, payload):
+    response = web_env.client.put(
+        "/api/package-exclusions", json=payload, headers=csrf_headers(web_env)
+    )
+    assert response.status_code == 400
+
+
+def test_exclusion_put_requires_csrf(web_env):
+    response = web_env.client.put(
+        "/api/package-exclusions", json={"source": "18x", "folders": []}
+    )
+    assert response.status_code in {400, 403}
+
+
+def test_packages_listing_flags_excluded(web_env):
+    env = web_env
+    _library, first, second = seed_web(env)
+    env.store.replace_package_exclusions("18x", [], [first])
+
+    items = env.client.get("/api/packages").get_json()["items"]
+
+    flags = {item["id"]: item["excluded"] for item in items}
+    assert flags == {first: True, second: False}
+
+
+# ---- 不要下载：创建批次时拦截 ----
+
+
+def test_excluded_package_cannot_get_a_download_batch(env):
+    env.store.replace_package_exclusions("18x", [], [10])
+
+    with pytest.raises(PackageExcludedError) as caught:
+        env.service.create_download_batch_result(
+            env.library_id, "k1", package_ids=[10, 20]
+        )
+
+    assert caught.value.package_ids == [10]
+    # 没排除的包照常可下
+    batch, created = env.service.create_download_batch_result(
+        env.library_id, "k2", package_ids=[20]
+    )
+    assert created
+
+
+def test_exclusion_by_folder_name_blocks_selection_based_batch(env):
+    # 夹具里两个包都已被选中；用文件夹名排除其中一个
+    env.store.replace_package_exclusions("18x", ["101-Original A"], [])
+
+    with pytest.raises(PackageExcludedError) as caught:
+        env.service.create_download_batch_result(env.library_id, "k3")
+
+    assert caught.value.package_ids == [10]
+
+
+def test_existing_batch_is_not_affected_by_later_exclusion(env):
+    batch, _ = env.service.create_download_batch_result(
+        env.library_id, "k4", package_ids=[10]
+    )
+    env.store.replace_package_exclusions("18x", [], [10])
+
+    again, created = env.service.create_download_batch_result(
+        env.library_id, "k4", package_ids=[10]
+    )
+
+    assert not created and again["id"] == batch["id"]
+
+
+def test_keyword_monitor_skips_excluded_packages_quietly(env):
+    env.store.save_keyword_monitor_group("g", [], ["Original"], [])
+    env.store.replace_package_exclusions("18x", [], [10])
+
+    created = env.service.trigger_keyword_monitors()
+
+    # 包 10 被排除；只有包 20 提交了批次
+    assert len(created) == 1
+    with env.store.connect() as connection:
+        rows = connection.execute(
+            "SELECT package_id FROM channel_download_batch_packages WHERE batch_id = ?",
+            (created[0],),
+        ).fetchall()
+    assert [row["package_id"] for row in rows] == [20]
+
+
+def test_web_batch_endpoints_answer_409_package_excluded(web_env):
+    env = web_env
+    library, first, _second = seed_web(env)
+    env.store.replace_package_exclusions("18x", [], [first])
+    headers = {**csrf_headers(env), "Idempotency-Key": "abc"}
+
+    response = env.client.post(
+        f"/api/packages/{first}/download-batch", json={}, headers=headers
+    )
+
+    assert response.status_code == 409
+    assert response.get_json()["error_code"] == "package_excluded"
+
+
+def test_package_folder_names():
+    names = package_folder_names(
+        {"start_message_id": 7, "title": "A/B:C", "source_post_id": 9}
+    )
+    assert "7-" + sorted(n for n in names if not n[0].isdigit())[0] in names
+    assert any(n.startswith("9-") for n in names)

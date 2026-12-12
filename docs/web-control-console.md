@@ -441,6 +441,11 @@ Aggregate package, selection, and download routes:
 
 Keyword monitor routes:
 
+- `GET /api/packages/<package_id>/cover`: stored Telegram thumbnail of the package's first video (first photo if no video). `200` image bytes (`Content-Type` image/jpeg|png|webp, `ETag`, `Cache-Control: private, max-age=86400`, `X-Cover-Source: rn`, honours `If-None-Match`); otherwise `404 {"error_code":"cover_not_found","reason":...}` with `reason` one of `package_missing`, `not_collected`, `no_thumbnail`, `source_deleted`, `fetch_failed`.
+- `GET /api/packages/covers?ids=1,2,3` (1–500 ids): `{"items":{"<id>":{"available":true,"bytes":N,"fetched_at":T}|{"available":false,"reason":...}}}`, no image bytes.
+- `GET /api/package-covers/by-folder?folder=<RN folder name>`: cover of the newest stable package whose download folder is `<start_message_id>-<title>` or the bare cleaned title; image like above plus `X-Package-Id`, else the same 404.
+- `GET /api/package-covers/stats`: `{"ok","none","gone","error","pending_packages"}`. `POST /api/package-covers/backfill` (CSRF, empty body): starts a background pass fetching every missing cover, `202 {"started":bool}`.
+- `GET /api/package-exclusions` / `PUT /api/package-exclusions` (CSRF): the "not wanted" list. PUT body `{"source":"18x","folders":["<RN folder name>",...],"package_ids":[...]}` replaces that source's whole list (empty lists clear it) and answers `{"source","folders","package_ids","matched_package_ids"}`. Packages on the list (matched by id, or by download folder name) never get a download batch: `POST .../download-batch`, `POST /api/packages/download-batches` and `POST /api/channel-libraries/<id>/download-batches` answer `409 package_excluded`; keyword monitors skip them silently. `GET /api/packages` items carry `excluded`. Batches already created are not cancelled.
 - `GET|POST /api/keyword-monitor-groups`.
 - `GET|PUT|DELETE /api/keyword-monitor-groups/<group_id>`.
 - `GET /api/keyword-monitor-groups/<group_id>/history`.
