@@ -46,7 +46,8 @@ channel_library:
   incremental_scan_delay_min_sec: 1
   incremental_scan_delay_max_sec: 2
   transient_retry_delays_sec: [5, 15, 45]
-# cloud upload (rclone). upload_timeout_sec raises the per-file hard deadline;
+# cloud upload (rclone). upload_timeout_sec is how long an upload may go without
+# any new bytes before it counts as stuck; total upload time is not limited.
 # rclone_transfers caps connections per rclone process; max_upload_concurrency
 # caps how many rclone processes may run at once to protect the remote link.
 upload_drive:
@@ -57,7 +58,7 @@ upload_drive:
   before_upload_file_zip: false
   # rclone 不覆盖网盘上已有的同名文件；上传后会核对远端同名文件大小，不一致或无法确认时算上传失败并保留本地文件
   after_upload_file_delete: true
-  upload_timeout_sec: 7200
+  upload_timeout_sec: 600
   rclone_transfers: 1
   max_upload_concurrency: 2
 # in linux please use /

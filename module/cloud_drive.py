@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import contextvars
+import hashlib
 import importlib
 import inspect
 import json
@@ -62,7 +63,8 @@ class CloudDriveConfig:
         self.dir_cache: dict = {}  # for remote mkdir
         self.total_upload_success_file_count = 0
         self.aligo = None
-        self.upload_timeout_sec = 3600.0
+        # 连续多久没有新增传输量才算卡住；只要还在传，总时长不设上限
+        self.upload_timeout_sec = 600.0
         self.mkdir_timeout_sec = 120.0
         self._upload_semaphore: Optional[asyncio.Semaphore] = None
 
@@ -116,10 +118,10 @@ class CloudDrive:
         return completed.returncode == 0
 
     @staticmethod
-    def rclone_remote_file_matches(
+    def rclone_remote_file_state(
         drive_config: CloudDriveConfig, remote_file_path: str, local_file_path: str
-    ) -> bool:
-        """确认远端文件存在、不是目录且大小与本地一致；任何不确定都按失败处理。
+    ) -> str:
+        """远端同名文件的情况：match / mismatch / absent / unknown。
 
         不用 lsjson --stat（旧版 rclone 不支持）：路径是文件时 lsjson 返回只含该项的数组。
         日志只记文件名，不记远端路径（remote_dir 可能是带凭证的连接串）。
@@ -138,20 +140,23 @@ class CloudDrive:
             )
         except subprocess.TimeoutExpired:
             logger.error(f"rclone 远端校验超时，按上传失败处理: {file_name}")
-            return False
+            return "unknown"
+        # rclone 退出码：3 目录不存在，4 文件不存在
+        if completed.returncode in (3, 4):
+            return "absent"
         if completed.returncode != 0:
             logger.error(
                 f"rclone 远端校验失败（lsjson 退出码 {completed.returncode}，"
-                f"远端文件不存在或无法读取），按上传失败处理: {file_name}"
+                f"无法读取），按上传失败处理: {file_name}"
             )
-            return False
+            return "unknown"
         try:
             items = json.loads(completed.stdout)
         except ValueError:
             items = None
         if not isinstance(items, list):
             logger.error(f"rclone 远端校验输出无法解析，按上传失败处理: {file_name}")
-            return False
+            return "unknown"
         # 路径是同名目录时返回 [] 或目录内容，只认 Name 相同且不是目录的那一项。
         # 部分后端会做 NFC/NFD 互转，两边按 NFC 归一化后比较；大小写不同仍算不匹配。
         normalized_name = unicodedata.normalize("NFC", file_name)
@@ -167,16 +172,33 @@ class CloudDrive:
             None,
         )
         if item is None:
-            logger.error(f"rclone 远端未找到同名文件，按上传失败处理: {file_name}")
-            return False
+            if not items:
+                return "absent"
+            logger.error(f"rclone 远端同名位置不是文件，按上传失败处理: {file_name}")
+            return "unknown"
         remote_size = item.get("Size")
         if remote_size != local_size:
             logger.error(
                 f"rclone 远端同名文件与本地大小不一致（远端 {remote_size}，"
                 f"本地 {local_size}），未覆盖远端，按上传失败处理: {file_name}"
             )
-            return False
-        return True
+            return "mismatch"
+        return "match"
+
+    @staticmethod
+    def rclone_remote_file_matches(
+        drive_config: CloudDriveConfig, remote_file_path: str, local_file_path: str
+    ) -> bool:
+        """确认远端文件存在、不是目录且大小与本地一致；任何不确定都按失败处理。"""
+        state = CloudDrive.rclone_remote_file_state(
+            drive_config, remote_file_path, local_file_path
+        )
+        if state == "absent":
+            logger.error(
+                "rclone 远端未找到同名文件，按上传失败处理: "
+                f"{os.path.basename(remote_file_path)}"
+            )
+        return state == "match"
 
     @staticmethod
     def aligo_mkdir(drive_config: CloudDriveConfig, remote_dir: str):
@@ -233,9 +255,14 @@ class CloudDrive:
         progress_args: tuple,
         timeout_sec: float,
     ) -> int:
-        """Drain rclone output with a hard deadline and kill stuck processes."""
+        """读取 rclone 输出；连续 timeout_sec 秒没有新增传输量才算卡住并杀掉进程。"""
+
+        loop = asyncio.get_running_loop()
+        last_transferred = None
+        last_progress_at = loop.time()
 
         async def consume_output() -> None:
+            nonlocal last_transferred, last_progress_at
             if not proc.stdout:
                 return
             async for output in proc.stdout:
@@ -243,7 +270,14 @@ class CloudDrive:
                 match = re.search(
                     r"Transferred: (.*?) / (.*?), (.*?)%, (.*?/s)?, ETA (.*?)$", s
                 )
-                if match and progress_callback:
+                if not match:
+                    continue
+                # rclone 卡住时仍会每秒重复打印同一行，所以看传输量变没变，不看有没有输出
+                transferred = match.group(1).strip()
+                if transferred != last_transferred:
+                    last_transferred = transferred
+                    last_progress_at = loop.time()
+                if progress_callback:
                     callback_result = progress_callback(
                         match.group(1), match.group(2), match.group(3),
                         match.group(4), match.group(5), *progress_args
@@ -251,11 +285,17 @@ class CloudDrive:
                     if inspect.isawaitable(callback_result):
                         await callback_result
 
+        consumer = asyncio.create_task(consume_output())
         try:
-            await asyncio.wait_for(consume_output(), timeout=timeout_sec)
+            while not consumer.done():
+                remaining = last_progress_at + timeout_sec - loop.time()
+                if remaining <= 0:
+                    raise asyncio.TimeoutError
+                await asyncio.wait({consumer}, timeout=remaining)
+            await consumer
             return await asyncio.wait_for(proc.wait(), timeout=5.0)
         except asyncio.TimeoutError:
-            logger.error(f"rclone upload timed out after {timeout_sec}s")
+            logger.error(f"rclone upload stalled: no progress for {timeout_sec}s")
             if proc.returncode is None:
                 proc.kill()
             await proc.wait()
@@ -267,6 +307,61 @@ class CloudDrive:
                 proc.kill()
             await proc.wait()
             raise
+        finally:
+            consumer.cancel()
+
+    @staticmethod
+    def rclone_partial_path(remote_file_path: str) -> str:
+        """上传中的临时名：由正式文件名固定算出，重启后重传会覆盖同一个半成品。"""
+        remote_dir, file_name = remote_file_path.rsplit("/", 1)
+        digest = hashlib.sha256(file_name.encode("utf-8")).hexdigest()[:16]
+        return f"{remote_dir}/.tgmd-{digest}.part"
+
+    @staticmethod
+    def rclone_finish_partial(
+        drive_config: CloudDriveConfig, partial_path: str, remote_file_path: str
+    ) -> None:
+        """把传完的临时文件改成正式名；正式名已被占用时不覆盖。成没成由调用方核对。"""
+        completed = subprocess.run(
+            [
+                drive_config.rclone_path,
+                "moveto",
+                partial_path,
+                remote_file_path,
+                "--ignore-existing",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+            timeout=max(float(getattr(drive_config, "mkdir_timeout_sec", 120.0)), 1.0),
+        )
+        if completed.returncode != 0:
+            logger.error(
+                f"rclone 远端改名失败（退出码 {completed.returncode}）: "
+                f"{os.path.basename(remote_file_path)}"
+            )
+
+    @staticmethod
+    def rclone_remove_partial(
+        drive_config: CloudDriveConfig, partial_path: str
+    ) -> None:
+        """只删本程序自己的临时文件；删不掉记日志，下次重传会覆盖它。"""
+        name = os.path.basename(partial_path)
+        try:
+            completed = subprocess.run(
+                [drive_config.rclone_path, "deletefile", partial_path],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                check=False,
+                timeout=30.0,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            logger.warning(f"远端临时文件清理失败: {name} {type(error).__name__}")
+            return
+        if completed.returncode not in (0, 3, 4):
+            logger.warning(
+                f"远端临时文件清理失败（退出码 {completed.returncode}）: {name}"
+            )
 
     # pylint: disable = R0914
     @staticmethod
@@ -291,9 +386,10 @@ class CloudDrive:
         progress_callback: Optional[Callable] = None,
         progress_args: tuple = (),
     ) -> bool:
-        """Run one rclone copy under the global upload gate."""
+        """先传成临时名，核对后再改成正式名，正式名下不会出现半个文件。"""
         upload_status: bool = False
         zip_file_path: str = ""
+        partial_path: str = ""
         try:
             remote_dir = (
                 drive_config.remote_dir
@@ -317,38 +413,58 @@ class CloudDrive:
             else:
                 file_path = local_file_path
 
-            proc = await asyncio.create_subprocess_exec(
-                drive_config.rclone_path,
-                "copy",
+            remote_file_path = remote_dir + os.path.basename(file_path)
+            state = await asyncio.to_thread(
+                CloudDrive.rclone_remote_file_state,
+                drive_config,
+                remote_file_path,
                 file_path,
-                remote_dir,
-                "--create-empty-src-dirs",
-                "--ignore-existing",
-                "--progress",
-                "--transfers",
-                str(drive_config.rclone_transfers),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
             )
-            return_code = await CloudDrive._consume_rclone_process(
-                proc,
-                progress_callback,
-                progress_args,
-                max(float(getattr(drive_config, "upload_timeout_sec", 3600.0)), 1.0),
-            )
-            if return_code != 0:
+            if state in ("mismatch", "unknown"):
                 return False
 
-            # --ignore-existing 遇到远端同名文件会跳过并返回 0，
-            # 必须在任何删除动作之前确认远端文件存在且大小与实际上传的文件一致。
-            verified = await asyncio.to_thread(
-                CloudDrive.rclone_remote_file_matches,
-                drive_config,
-                remote_dir + os.path.basename(file_path),
-                file_path,
-            )
-            if not verified:
-                return False
+            if state == "absent":
+                partial_path = CloudDrive.rclone_partial_path(remote_file_path)
+                proc = await asyncio.create_subprocess_exec(
+                    drive_config.rclone_path,
+                    "copyto",
+                    file_path,
+                    partial_path,
+                    "--ignore-times",
+                    "--progress",
+                    "--transfers",
+                    str(drive_config.rclone_transfers),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                )
+                return_code = await CloudDrive._consume_rclone_process(
+                    proc,
+                    progress_callback,
+                    progress_args,
+                    max(
+                        float(getattr(drive_config, "upload_timeout_sec", 600.0)), 1.0
+                    ),
+                )
+                if return_code != 0:
+                    return False
+
+                await asyncio.to_thread(
+                    CloudDrive.rclone_finish_partial,
+                    drive_config,
+                    partial_path,
+                    remote_file_path,
+                )
+                # 改名遇到同名文件会跳过并返回 0，
+                # 必须在任何删除动作之前确认远端文件存在且大小与实际上传的文件一致。
+                verified = await asyncio.to_thread(
+                    CloudDrive.rclone_remote_file_matches,
+                    drive_config,
+                    remote_file_path,
+                    file_path,
+                )
+                if not verified:
+                    return False
+                partial_path = ""
 
             logger.info(f"upload file {local_file_path} success")
             drive_config.total_upload_success_file_count += 1
@@ -367,6 +483,10 @@ class CloudDrive:
         finally:
             # 成功、失败、超时、取消任何退出路径都清掉本次生成的临时压缩包
             CloudDrive._remove_temp_zip(zip_file_path, local_file_path)
+            if partial_path:
+                await asyncio.to_thread(
+                    CloudDrive.rclone_remove_partial, drive_config, partial_path
+                )
 
         return upload_status
 

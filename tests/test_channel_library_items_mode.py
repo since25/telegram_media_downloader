@@ -569,6 +569,26 @@ def test_only_items_batch_uploads_files_left_behind(env):
     assert env.last_node.upload_existing_files is True
 
 
+@pytest.mark.parametrize(
+    "enabled, delete_after, expected",
+    [(True, True, True), (True, False, False), (False, True, False)],
+)
+def test_full_batch_uploads_unsent_files_only_when_sent_ones_are_deleted(
+    env, enabled, delete_after, expected
+):
+    # 重启打断上传后，整包会重跑；本地完整文件只有在「传完就删」时才能断定没传过
+    full, _created = env.service.create_download_batch_result(
+        env.library_id, "full", package_ids=[PACKAGE_ID]
+    )
+    env.service.app.cloud_drive_config = SimpleNamespace(
+        enable_upload_file=enabled, after_upload_file_delete=delete_after
+    )
+
+    run_batch(env, full, {})
+
+    assert env.last_node.upload_existing_files is expected
+
+
 @pytest.mark.parametrize("outcomes", [{103: "failed"}, {}])
 def test_refill_of_completed_package_keeps_download_time(env, outcomes):
     # 18x 拿这个时间判断「下完还没整理」，补几个文件不能让整个包重新等整理

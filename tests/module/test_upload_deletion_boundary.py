@@ -26,10 +26,14 @@ def test_cloud_upload_can_defer_source_deletion(monkeypatch, tmp_path):
         "rclone_mkdir",
         lambda *_args, **_kwargs: True,
     )
+    states = iter(["absent", "match"])
     monkeypatch.setattr(
         cloud_drive.CloudDrive,
-        "rclone_remote_file_matches",
-        lambda *_args, **_kwargs: True,
+        "rclone_remote_file_state",
+        lambda *_args, **_kwargs: next(states),
+    )
+    monkeypatch.setattr(
+        cloud_drive.CloudDrive, "rclone_finish_partial", lambda *_args: None
     )
     config = cloud_drive.CloudDriveConfig(
         remote_dir="remote:/target",

@@ -46,14 +46,25 @@ def _stat_ok(size, is_dir=False):
     return run
 
 
-def _patch_lsjson(monkeypatch, cloud_drive, result):
-    """把远端 lsjson 校验替换成假的子进程结果，绝不触达真实网盘。"""
+def _patch_lsjson(monkeypatch, cloud_drive, result, before=None, others=None):
+    """把远端命令替换成假的子进程结果，绝不触达真实网盘。
+
+    第一次 lsjson 是上传前的检查，默认远端还没有这个文件；之后的 lsjson 返回 result。
+    moveto / deletefile 记进 others，默认成功。
+    """
 
     calls = []
+    absent = SimpleNamespace(returncode=4, stdout=b"", stderr=b"")
 
     def fake_run(args, **kwargs):
-        calls.append((args, kwargs))
+        if args[1] in {"moveto", "deletefile"}:
+            if others is not None:
+                others.append(list(args))
+            return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
         assert args[1] == "lsjson"
+        calls.append((args, kwargs))
+        if len(calls) == 1 and before != "same":
+            return before or absent
         if isinstance(result, BaseException):
             raise result
         if callable(result):
@@ -149,11 +160,12 @@ def test_rclone_upload_uses_exec_and_return_code_success(monkeypatch, tmp_path):
     assert config.total_upload_success_file_count == 1
     assert calls[0][0] == (
         "/opt/rclone binary",
-        "copy",
+        "copyto",
         str(local_file),
-        "remote:/folder with spaces/",
-        "--create-empty-src-dirs",
-        "--ignore-existing",
+        cloud_drive.CloudDrive.rclone_partial_path(
+            "remote:/folder with spaces/" + local_file.name
+        ),
+        "--ignore-times",
         "--progress",
         "--transfers",
         "1",
@@ -380,7 +392,7 @@ def test_aligo_zip_source_uploads_source_and_keeps_it(tmp_path):
     assert source.read_bytes() == original
 
 
-# ---- L3：--ignore-existing 跳过时必须确认远端同名文件大小一致 ----
+# ---- L3：删除本地文件前必须确认远端同名文件大小一致 ----
 
 
 @pytest.mark.parametrize(
@@ -468,6 +480,7 @@ def test_rclone_verify_normalizes_unicode_names(
                 }
             ]
         ),
+        before="same",
     )
     config = cloud_drive.CloudDriveConfig(remote_dir="remote:/target")
 
@@ -768,5 +781,186 @@ def test_consume_rclone_process_timeout_logs_seconds():
 
     assert code == -1
     assert proc.kill_calls == 1
-    assert any("0.05s" in message for message in messages)
+    assert any("no progress for 0.05s" in message for message in messages)
     assert not any("%s" in message for message in messages)
+
+
+# ---- 只要还在传就不中断；半个文件只会以临时名出现，且只清理自己的 ----
+
+
+class _TickingStdout:
+    """每 0.02 秒打印一行进度；lines 用完后一直重复最后一行。"""
+
+    def __init__(self, lines, repeat_last):
+        self._lines = lines
+        self._repeat_last = repeat_last
+
+    def __aiter__(self):
+        return self._iterate()
+
+    async def _iterate(self):
+        for line in self._lines:
+            await asyncio.sleep(0.02)
+            yield line.encode()
+        while self._repeat_last:
+            await asyncio.sleep(0.02)
+            yield self._lines[-1].encode()
+
+
+class _TickingProcess:
+    def __init__(self, lines, repeat_last=False):
+        self.stdout = _TickingStdout(lines, repeat_last)
+        self.returncode = None if repeat_last else 0
+        self.kill_calls = 0
+
+    def kill(self):
+        self.kill_calls += 1
+        self.returncode = -9
+
+    async def wait(self):
+        return self.returncode
+
+
+def _progress_line(done):
+    return f"Transferred: {done} MiB / 99 MiB, 1%, 1 MiB/s, ETA 9s\n"
+
+
+def test_slow_upload_is_not_interrupted_while_bytes_keep_moving():
+    import module.cloud_drive as cloud_drive
+
+    # 总时长约 0.6 秒，是判定时间 0.2 秒的三倍
+    proc = _TickingProcess([_progress_line(index) for index in range(30)])
+
+    code = asyncio.run(
+        cloud_drive.CloudDrive._consume_rclone_process(proc, None, (), 0.2)
+    )
+
+    assert code == 0
+    assert proc.kill_calls == 0
+
+
+def test_stalled_upload_is_killed_even_if_rclone_keeps_printing():
+    import module.cloud_drive as cloud_drive
+
+    proc = _TickingProcess([_progress_line(1)], repeat_last=True)
+
+    code = asyncio.run(
+        asyncio.wait_for(
+            cloud_drive.CloudDrive._consume_rclone_process(proc, None, (), 0.2), 5
+        )
+    )
+
+    assert code == -1
+    assert proc.kill_calls == 1
+
+
+def _upload_once(monkeypatch, tmp_path, returncode=0, **lsjson):
+    import module.cloud_drive as cloud_drive
+
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"payload")
+    copies = []
+
+    async def fake_exec(*args, **_kwargs):
+        copies.append(args)
+        return _FakeProcess([], returncode)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(
+        cloud_drive.CloudDrive, "rclone_mkdir", lambda *_args, **_kwargs: True
+    )
+    others = []
+    _patch_lsjson(monkeypatch, cloud_drive, _stat_ok(7), others=others, **lsjson)
+    config = cloud_drive.CloudDriveConfig(
+        remote_dir="remote:/target", after_upload_file_delete=True
+    )
+    result = asyncio.run(
+        cloud_drive.CloudDrive.rclone_upload_file(config, str(tmp_path), str(source))
+    )
+    partial = cloud_drive.CloudDrive.rclone_partial_path("remote:/target/source.bin")
+    return SimpleNamespace(
+        result=result, source=source, copies=copies, others=others, partial=partial
+    )
+
+
+def test_upload_uses_partial_name_then_renames(monkeypatch, tmp_path):
+    run = _upload_once(monkeypatch, tmp_path)
+
+    assert run.result is True
+    assert run.partial.startswith("remote:/target/.tgmd-")
+    assert run.copies[0][3] == run.partial
+    assert [call[1:] for call in run.others] == [
+        ["moveto", run.partial, "remote:/target/source.bin", "--ignore-existing"]
+    ]
+
+
+def test_failed_upload_removes_only_its_own_partial(monkeypatch, tmp_path):
+    run = _upload_once(monkeypatch, tmp_path, returncode=1)
+
+    assert run.result is False
+    assert run.source.exists()
+    assert [call[1:] for call in run.others] == [["deletefile", run.partial]]
+
+
+def test_remote_file_already_complete_is_not_uploaded_again(monkeypatch, tmp_path):
+    run = _upload_once(monkeypatch, tmp_path, before="same")
+
+    assert run.result is True
+    assert run.copies == []
+    assert run.others == []
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        pytest.param(
+            _lsjson_output([{"Name": "source.bin", "Size": 3, "IsDir": False}]),
+            id="different-file",
+        ),
+        pytest.param(
+            SimpleNamespace(returncode=1, stdout=b"", stderr=b""), id="cannot-check"
+        ),
+    ],
+)
+def test_remote_file_that_is_not_ours_is_never_touched(monkeypatch, tmp_path, before):
+    run = _upload_once(monkeypatch, tmp_path, before=before)
+
+    assert run.result is False
+    assert run.source.exists()
+    assert run.copies == []
+    assert run.others == []
+
+
+def test_cancelled_upload_removes_partial(monkeypatch, tmp_path):
+    import module.cloud_drive as cloud_drive
+
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"payload")
+    others = []
+    monkeypatch.setattr(
+        cloud_drive.CloudDrive, "rclone_mkdir", lambda *_args, **_kwargs: True
+    )
+    _patch_lsjson(monkeypatch, cloud_drive, _stat_ok(7), others=others)
+    config = cloud_drive.CloudDriveConfig(remote_dir="remote:/target")
+
+    async def scenario():
+        started = asyncio.Event()
+
+        async def fake_exec(*_args, **_kwargs):
+            return _KillableProcess(started)
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+        task = asyncio.create_task(
+            cloud_drive.CloudDrive.rclone_upload_file(
+                config, str(tmp_path), str(source)
+            )
+        )
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+
+    assert [call[1] for call in others] == ["deletefile"]
+    assert source.exists()

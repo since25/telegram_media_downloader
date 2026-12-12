@@ -1557,7 +1557,13 @@ class ChannelLibraryService:
         )
         node.client = self.client
         node.preserve_task_identity = True
-        node.upload_existing_files = bool(batch.get("item_scoped"))
+        # 开了「上传后删本地」时，本地还留着的完整文件就是没传上去的（重启打断、上次失败），
+        # 要直接上传；没开时已传过的也会留在本地，不能据此重传。
+        drive_config = getattr(self.app, "cloud_drive_config", None)
+        node.upload_existing_files = bool(batch.get("item_scoped")) or (
+            getattr(drive_config, "enable_upload_file", False) is True
+            and bool(getattr(drive_config, "after_upload_file_delete", False))
+        )
 
         async def prepare_package(descriptor: Any) -> Any:
             item_snapshots = self.store.get_download_batch_package_items(
