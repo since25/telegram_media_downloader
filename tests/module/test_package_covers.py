@@ -237,6 +237,21 @@ def test_get_messages_failure_marks_error_and_keeps_going(env):
     assert env.store.get_package_cover(10)["reason"] == "fetch_failed"
 
 
+def test_unavailable_source_is_gone_not_error_and_stops_asking(env):
+    async def private(chat_id, ids):
+        env.client.calls.append((chat_id, list(ids)))
+        raise errors.ChannelPrivate()
+
+    env.client.get_messages = private
+
+    summary = collect(env)
+
+    assert summary["gone"] == 2 and summary["error"] == 0
+    assert env.store.get_package_cover(10)["reason"] == "source_deleted"
+    assert len(env.client.calls) == 1
+    assert collect(env)["examined"] == 0
+
+
 def test_backfill_runs_until_nothing_is_pending(env):
     async def run():
         assert env.service.backfill_package_covers_threadsafe  # 存在

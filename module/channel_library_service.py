@@ -2227,6 +2227,16 @@ class ChannelLibraryService:
                     LOGGER.warning(
                         "Cover fetch of chat %s failed: %s", chat_id, type(error).__name__
                     )
+                    if _is_channel_unavailable(error):
+                        # 来源已进不去（频道被移除/变私有），再试也取不到：
+                        # 这个来源剩下的包一次记完，不再逐批请求
+                        for entry in entries[start:]:
+                            self.store.save_cover(
+                                entry["library_id"], entry["message_id"],
+                                COVER_STATUS_GONE,
+                            )
+                            summary["gone"] += 1
+                        break
                     for entry in chunk:
                         self.store.save_cover(
                             entry["library_id"],
