@@ -1578,9 +1578,15 @@ class ChannelLibraryService:
                     or "telegram_refetch_failed"
                 )
                 if fetch_error == CHANNEL_UNAVAILABLE_ERROR:
-                    self.store.set_library_error(
-                        int(batch["library_id"]), fetch_error
+                    self.store.set_source_error(
+                        int(batch["library_id"]),
+                        int(descriptor.source_chat_id),
+                        fetch_error,
                     )
+            else:
+                self.store.clear_source_error(
+                    int(batch["library_id"]), int(descriptor.source_chat_id)
+                )
             found_by_id = {
                 int(message.id): message
                 for message in normalize_messages(raw_messages)
@@ -1963,6 +1969,10 @@ class ChannelLibraryService:
                 await self.queue_scheduled_incrementals()
             except Exception:  # pragma: no cover - keep future cron ticks alive
                 LOGGER.exception("Scheduled incremental scan sweep failed")
+            try:
+                await self.check_source_access()
+            except Exception:  # pragma: no cover - keep future cron ticks alive
+                LOGGER.exception("Scheduled source access check failed")
 
     @staticmethod
     def _next_incremental_scan_at(settings: dict) -> Optional[float]:
@@ -2118,13 +2128,56 @@ class ChannelLibraryService:
                 queued.append(job)
         return queued
 
+    async def check_source_access(self) -> None:
+        """逐个确认讨论组还能不能访问，把进不去的记下来。
+
+        频道会换讨论组，旧组之后可能变私有。频道扫描只看频道本身，发现不了，
+        以前要等真去下载才知道。只有 Telegram 明确说进不去才记；超时、断线、
+        限流都说明不了问题，保持原来的结论。
+        """
+
+        self._require_owner_loop()
+        for source in self.store.list_discussion_sources():
+            library_id = int(source["library_id"])
+            source_chat_id = int(source["source_chat_id"])
+            try:
+                async with self.gate.scan_permit():
+                    await asyncio.wait_for(
+                        self.client.get_messages(
+                            source_chat_id, [int(source["message_id"])]
+                        ),
+                        timeout=self.refetch_timeout_sec,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:  # noqa: BLE001 - 一个组出错不影响其他组
+                if _is_channel_unavailable(error):
+                    LOGGER.warning(
+                        "Discussion group %s of library %s is no longer accessible",
+                        source_chat_id,
+                        library_id,
+                    )
+                    self.store.set_source_error(
+                        library_id, source_chat_id, CHANNEL_UNAVAILABLE_ERROR
+                    )
+                else:
+                    LOGGER.warning(
+                        "Access check of discussion group %s was inconclusive: %s",
+                        source_chat_id,
+                        type(error).__name__,
+                    )
+                continue
+            self.store.clear_source_error(library_id, source_chat_id)
+
     async def run_incremental_sweep_now(self) -> dict:
         """人工触发一次与 cron 相同的全频道增量清扫，不改动计划本身。"""
 
         self._require_owner_loop()
         if self.store.has_recoverable_full_scan():
             return {"queued": [], "blocked": True}
-        return {"queued": await self.queue_scheduled_incrementals(), "blocked": False}
+        queued = await self.queue_scheduled_incrementals()
+        await self.check_source_access()
+        return {"queued": queued, "blocked": False}
 
     def queue_repair(
         self, library_id: int, failure_ids: Optional[Sequence[int]] = None

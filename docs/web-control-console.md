@@ -161,11 +161,20 @@ channel title, and Telegram `chat_id`; channels are optional multi-select filter
 than the parent navigation required to reach a package.
 
 The Resources toolbar also provides `POST /api/packages/cleanup-invalid`. It removes
-packages from the resource list when their channel is marked `channel_unavailable` or
+packages from the resource list when their own source is marked `channel_unavailable`
+(the channel for channel posts, the discussion group for comment packages) or
 their latest download attempt is `not_found`; queued or downloading packages are kept.
 Packages referenced by download history are retired as `superseded` so historical batch
 records remain readable, while unreferenced packages are deleted with their dependent
 selection and media-item rows.
+
+### 讨论组能不能访问
+
+频道会换讨论组，旧组之后可能变私有，里面的评论区包就下不了了。每天的增量扫描（以及手动触发的扫描）
+之后，服务对每个还有包的讨论组各取一条已知消息，Telegram 明确回答进不去的，记到
+`channel_source_errors`；能取到的清除记录；超时、断线、限流不改变原来的结论。下载时遇到同样的回答
+也会记。资源包列表的 `channel_last_error` 给的是这个包自己来源的状态，所以旧讨论组失效不影响
+同一频道里的其他包。
 
 ### 资源包的下载结果与去向（2026-11-30）
 

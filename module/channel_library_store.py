@@ -97,6 +97,15 @@ RETRYABLE_DOWNLOAD_ATTEMPT_STATUSES = frozenset(
     {"completed_with_errors", "failed", "not_found"}
 )
 RETRYABLE_DOWNLOAD_BATCH_STATUSES = frozenset({"completed_with_errors", "failed"})
+# 包自己的来源能不能访问：频道帖看频道，评论区看它所在的讨论组。
+PACKAGE_SOURCE_JOIN_SQL = """
+    LEFT JOIN channel_source_errors AS se
+      ON se.library_id = p.library_id AND se.source_chat_id = p.source_chat_id
+"""
+PACKAGE_SOURCE_ERROR_SQL = """
+    CASE WHEN COALESCE(p.source_chat_id, l.chat_id) = l.chat_id
+         THEN l.{column} ELSE se.{column} END
+"""
 DOWNLOAD_ITEM_OUTCOMES = frozenset({"downloaded", "not_found", "failed"})
 DOWNLOAD_ERROR_CODES = frozenset(
     {
@@ -582,6 +591,18 @@ class ChannelLibraryStore:
                     PRIMARY KEY (library_id, package_id),
                     FOREIGN KEY (library_id, package_id)
                         REFERENCES channel_packages(library_id, id)
+                        ON DELETE CASCADE
+                );
+
+                -- 频道以外的来源（讨论组）进不去时记在这里；频道会换讨论组，
+                -- 旧组失效不能算成整个频道失效
+                CREATE TABLE IF NOT EXISTS channel_source_errors (
+                    library_id INTEGER NOT NULL,
+                    source_chat_id INTEGER NOT NULL,
+                    last_error TEXT NOT NULL,
+                    last_error_at REAL NOT NULL,
+                    PRIMARY KEY (library_id, source_chat_id),
+                    FOREIGN KEY (library_id) REFERENCES channel_libraries(id)
                         ON DELETE CASCADE
                 );
 
@@ -1748,7 +1769,9 @@ class ChannelLibraryStore:
                 parameters.extend(normalized_ids)
             rows = connection.execute(
                 f"""
-                SELECT p.id, p.library_id, l.last_error AS channel_last_error,
+                SELECT p.id, p.library_id,
+                       ({PACKAGE_SOURCE_ERROR_SQL.format(column="last_error")})
+                           AS channel_last_error,
                        (
                            SELECT bp.status
                            FROM channel_download_batch_packages AS bp
@@ -1767,6 +1790,7 @@ class ChannelLibraryStore:
                        ) AS latest_attempt_error
                 FROM channel_packages AS p
                 JOIN channel_libraries AS l ON l.id = p.library_id
+                {PACKAGE_SOURCE_JOIN_SQL}
                 WHERE p.boundary_status != 'superseded'{scope_sql}
                 """,
                 parameters,
@@ -2503,8 +2527,10 @@ class ChannelLibraryStore:
                 f"""
                 SELECT p.*, l.chat_id, l.title AS channel_title,
                        l.username AS channel_username,
-                       l.last_error AS channel_last_error,
-                       l.last_error_at AS channel_last_error_at,
+                       ({PACKAGE_SOURCE_ERROR_SQL.format(column="last_error")})
+                           AS channel_last_error,
+                       ({PACKAGE_SOURCE_ERROR_SQL.format(column="last_error_at")})
+                           AS channel_last_error_at,
                        (SELECT bp.last_error
                         FROM channel_download_batch_packages AS bp
                         JOIN channel_download_batches AS b ON b.id = bp.batch_id
@@ -2529,6 +2555,7 @@ class ChannelLibraryStore:
                        s.invalidation_reason AS stored_invalidation_reason
                 FROM channel_packages AS p
                 JOIN channel_libraries AS l ON l.id = p.library_id
+                {PACKAGE_SOURCE_JOIN_SQL}
                 LEFT JOIN channel_download_batches AS lb
                   ON lb.task_id = p.last_download_task_id
                 LEFT JOIN channel_download_batch_packages AS lbp
@@ -4474,6 +4501,70 @@ class ChannelLibraryStore:
                 """,
                 (str(code), time.time(), int(library_id)),
             )
+
+    def _is_library_chat(self, library_id: int, source_chat_id: int) -> bool:
+        library = self.get_library(int(library_id))
+        return library is not None and int(library["chat_id"]) == int(source_chat_id)
+
+    def set_source_error(
+        self, library_id: int, source_chat_id: int, code: str
+    ) -> None:
+        """记录一个来源进不去：频道本身记在频道上，讨论组单独记。"""
+
+        if self._is_library_chat(library_id, source_chat_id):
+            self.set_library_error(library_id, code)
+            return
+        with self.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO channel_source_errors (
+                    library_id, source_chat_id, last_error, last_error_at
+                ) VALUES (?, ?, ?, ?)
+                ON CONFLICT (library_id, source_chat_id) DO UPDATE SET
+                    last_error = excluded.last_error,
+                    last_error_at = excluded.last_error_at
+                """,
+                (int(library_id), int(source_chat_id), str(code), time.time()),
+            )
+
+    def clear_source_error(self, library_id: int, source_chat_id: int) -> None:
+        """这个来源又能访问了。"""
+
+        if self._is_library_chat(library_id, source_chat_id):
+            self.clear_library_error(library_id)
+            return
+        with self.connect() as connection:
+            connection.execute(
+                """
+                DELETE FROM channel_source_errors
+                WHERE library_id = ? AND source_chat_id = ?
+                """,
+                (int(library_id), int(source_chat_id)),
+            )
+
+    def list_discussion_sources(self) -> list[dict]:
+        """列出还有包的讨论组，各带一条已知的最新消息编号，供检查能否访问。"""
+
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT p.library_id, p.source_chat_id,
+                       MAX(m.source_message_id) AS message_id
+                FROM channel_packages AS p
+                JOIN channel_libraries AS l ON l.id = p.library_id
+                JOIN channel_package_items AS i
+                  ON i.library_id = p.library_id AND i.package_id = p.id
+                JOIN channel_media_messages AS m
+                  ON m.library_id = i.library_id AND m.message_id = i.message_id
+                WHERE p.source_chat_id IS NOT NULL
+                  AND p.source_chat_id != l.chat_id
+                  AND p.boundary_status != 'superseded'
+                  AND m.source_message_id IS NOT NULL
+                GROUP BY p.library_id, p.source_chat_id
+                ORDER BY p.library_id, p.source_chat_id
+                """
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def clear_library_error(self, library_id: int) -> None:
         """频道恢复可访问后清除频道级错误。"""
