@@ -1782,6 +1782,61 @@ async def test_refetch_attempts_are_configurable(tmp_path):
     assert client.calls == 1
 
 
+class CappedRefetchClient(FakeClient):
+    """Like Telegram, only resolves the first 200 ids of one request."""
+
+    def __init__(self, fail_calls=(), error=None):
+        super().__init__()
+        self.requests = []
+        self.fail_calls = set(fail_calls)
+        self.error = error or asyncio.TimeoutError()
+
+    async def get_messages(self, _chat_id, message_ids):
+        self.requests.append(list(message_ids))
+        if len(self.requests) in self.fail_calls:
+            raise self.error
+        return [SimpleNamespace(id=value) for value in message_ids[:200]]
+
+
+@async_test
+async def test_refetch_splits_packages_larger_than_telegram_limit(tmp_path):
+    client = CappedRefetchClient()
+    service, _library, _sleep = make_service(tmp_path, client=client)
+    message_ids = list(range(1, 429))
+
+    result = await service._refetch_package_messages(_refetch_descriptor(), message_ids)
+
+    assert [message.id for message in result] == message_ids
+    assert [len(request) for request in client.requests] == [200, 200, 28]
+
+
+@async_test
+async def test_refetch_retries_only_the_chunk_that_failed(tmp_path):
+    client = CappedRefetchClient(fail_calls={2})
+    service, _library, sleep = make_service(tmp_path, client=client)
+    message_ids = list(range(1, 251))
+
+    result = await service._refetch_package_messages(_refetch_descriptor(), message_ids)
+
+    assert [message.id for message in result] == message_ids
+    assert [request[0] for request in client.requests] == [1, 201, 201]
+    assert sleep.delays == [5.0]
+
+
+@async_test
+async def test_refetch_fails_whole_package_when_one_chunk_never_recovers(tmp_path):
+    client = CappedRefetchClient(fail_calls=range(2, 100))
+    service, _library, _sleep = make_service(tmp_path, client=client)
+
+    result = await service._refetch_package_messages(
+        _refetch_descriptor(), list(range(1, 601))
+    )
+
+    # 缺一批就整包按「取消息失败」处理，不能把没取到的当成消息不存在。
+    assert result is None
+    assert len(client.requests) == 1 + service.refetch_attempts
+
+
 def _failed_batch(service, library, *, last_error="download_failed"):
     from tests.module.test_channel_library_web import (
         insert_package,

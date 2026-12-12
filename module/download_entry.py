@@ -39,7 +39,10 @@ from module.application_bootstrap import (
 )
 from module.app import Application, ChatDownloadConfig, DownloadStatus, TaskNode
 from module.bot import start_download_bot, stop_download_bot
-from module.channel_library_service import ChannelLibraryService
+from module.channel_library_service import (
+    TELEGRAM_GET_MESSAGES_LIMIT,
+    ChannelLibraryService,
+)
 from module.channel_library_store import ChannelLibraryStore
 from module.download_operations import (
     DownloadOperations,
@@ -1774,12 +1777,16 @@ async def download_chat_task(
 
     if chat_download_config.ids_to_retry:
         logger.info(f"{_t('Downloading files failed during last run')}...")
-        skipped_messages: list = await client.get_messages(  # type: ignore
-            chat_id=node.chat_id, message_ids=chat_download_config.ids_to_retry
-        )
+        # 入队时重试列表可能变动，先固定一份再分批
+        retry_ids = list(chat_download_config.ids_to_retry)
+        for start in range(0, len(retry_ids), TELEGRAM_GET_MESSAGES_LIMIT):
+            skipped_messages: list = await client.get_messages(  # type: ignore
+                chat_id=node.chat_id,
+                message_ids=retry_ids[start : start + TELEGRAM_GET_MESSAGES_LIMIT],
+            )
 
-        for message in skipped_messages:
-            await add_download_task(message, node)
+            for message in skipped_messages:
+                await add_download_task(message, node)
 
     async for message in messages_iter:  # type: ignore
         meta_data = MetaData()

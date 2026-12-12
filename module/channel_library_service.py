@@ -104,6 +104,10 @@ class _TransientBatchFailure(Exception):
     """Internal marker for a Telegram batch that exhausted normal retries."""
 
 
+# Telegram 单次按编号取消息最多返回 200 条，多出的编号会被直接忽略
+TELEGRAM_GET_MESSAGES_LIMIT = 200
+
+
 def normalize_messages(messages: Any) -> list[Any]:
     """Normalize Pyrogram's singleton/list response without splitting objects."""
 
@@ -1311,7 +1315,28 @@ class ChannelLibraryService:
     async def _refetch_package_messages(
         self, descriptor: Any, message_ids: list[int]
     ) -> Optional[list[Any]]:
-        """Refetch one package's messages, retrying across a connection blip.
+        """Refetch one package's messages in requests Telegram can answer.
+
+        Telegram silently ignores ids past the first 200 of one request, which
+        used to mark the rest of every larger package as not found. Returns
+        ``None`` when any chunk could not be fetched, so a partial answer is
+        never mistaken for deleted messages.
+        """
+
+        messages: list[Any] = []
+        for start in range(0, len(message_ids), TELEGRAM_GET_MESSAGES_LIMIT):
+            chunk = await self._refetch_message_chunk(
+                descriptor, message_ids[start : start + TELEGRAM_GET_MESSAGES_LIMIT]
+            )
+            if chunk is None:
+                return None
+            messages.extend(normalize_messages(chunk))
+        return messages
+
+    async def _refetch_message_chunk(
+        self, descriptor: Any, message_ids: list[int]
+    ) -> Optional[Any]:
+        """Refetch one request's messages, retrying across a connection blip.
 
         Returns the raw messages, or ``None`` when every attempt failed. A
         single timeout used to abort the whole batch; a short Telegram outage
