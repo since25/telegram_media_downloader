@@ -115,6 +115,16 @@ class _TransientBatchFailure(Exception):
 # Telegram 单次按编号取消息最多返回 200 条，多出的编号会被直接忽略
 TELEGRAM_GET_MESSAGES_LIMIT = 200
 
+# 主帖发布后这么多天内每次扫描都重查评论数；更早的每隔 RECHECK 天查一次，
+# 每次扫描每个频道最多查 LIMIT 条，避免连续请求触发 Telegram 限流
+COMMENT_RECENT_SEC = 7 * 86400
+COMMENT_STALE_RECHECK_SEC = 7 * 86400
+COMMENT_STALE_LIMIT = 50
+# 讨论组能否访问一天查一次就够，一天扫多次时不跟着重复查（留 4 小时余量）
+SOURCE_ACCESS_INTERVAL_SEC = 20 * 3600
+# Pyrogram 遇到限流会在请求里自己等，不抛错也不留日志；只能靠耗时看出来
+SLOW_REQUEST_WARNING_SEC = 10.0
+
 
 def normalize_messages(messages: Any) -> list[Any]:
     """Normalize Pyrogram's singleton/list response without splitting objects."""
@@ -185,6 +195,7 @@ class ChannelLibraryService:
         self.incremental_cron_task: Optional[asyncio.Task[None]] = None
         self._wake_event: Optional[asyncio.Event] = None
         self._cron_wake_event: Optional[asyncio.Event] = None
+        self._source_access_checked_at: Optional[float] = None
         self._stopping = False
         self._telegram_request_active = False
         self._telegram_request_finished: Optional[asyncio.Event] = None
@@ -1989,7 +2000,8 @@ class ChannelLibraryService:
             except Exception:  # pragma: no cover - keep future cron ticks alive
                 LOGGER.exception("Scheduled incremental scan sweep failed")
             try:
-                await self.check_source_access()
+                if self._source_access_check_due():
+                    await self.check_source_access()
             except Exception:  # pragma: no cover - keep future cron ticks alive
                 LOGGER.exception("Scheduled source access check failed")
             try:
@@ -2151,6 +2163,12 @@ class ChannelLibraryService:
                 queued.append(job)
         return queued
 
+    def _source_access_check_due(self) -> bool:
+        checked_at = self._source_access_checked_at
+        return (
+            checked_at is None or time.time() - checked_at >= SOURCE_ACCESS_INTERVAL_SEC
+        )
+
     async def check_source_access(self) -> None:
         """逐个确认讨论组还能不能访问，把进不去的记下来。
 
@@ -2160,7 +2178,10 @@ class ChannelLibraryService:
         """
 
         self._require_owner_loop()
-        for source in self.store.list_discussion_sources():
+        self._source_access_checked_at = time.time()
+        for index, source in enumerate(self.store.list_discussion_sources()):
+            if index:
+                await self.sleep(self.random_uniform(*self._full_delay_range()))
             library_id = int(source["library_id"])
             source_chat_id = int(source["source_chat_id"])
             try:
@@ -2712,9 +2733,16 @@ class ChannelLibraryService:
             )
 
     async def _refresh_comment_posts(self, job: dict) -> bool:
-        """Recheck historical source posts and rescan only changed comment counts."""
+        """重查近期主帖和一批最久没查的老帖，只有评论数变了的才重取评论。"""
 
-        post_ids = self.store.list_source_post_ids(int(job["library_id"]))
+        created_at = float(job["created_at"])
+        post_ids = self.store.list_source_posts_to_refresh(
+            int(job["library_id"]),
+            checked_before=created_at,
+            recent_after=created_at - COMMENT_RECENT_SEC,
+            stale_before=created_at - COMMENT_STALE_RECHECK_SEC,
+            stale_limit=COMMENT_STALE_LIMIT,
+        )
         batch_size = self._batch_size(job)
         for index in range(0, len(post_ids), batch_size):
             current = self._get_required_job(job["id"])
@@ -2741,8 +2769,10 @@ class ChannelLibraryService:
             ]
             await self._scan_changed_comment_posts(current, source_posts)
             self.store.upsert_source_posts(int(job["library_id"]), source_posts)
-            if index + batch_size < len(post_ids):
-                await self.sleep(self.random_uniform(*self._incremental_delay_range()))
+            self.store.mark_source_posts_checked(int(job["library_id"]), batch_ids)
+            # 最后一批之后也等：后面紧跟着本频道的新消息和下一个频道，
+            # 间隔用全量扫描的值，实测连续几小时都不会被限流
+            await self.sleep(self.random_uniform(*self._full_delay_range()))
         return True
 
     async def _scan_changed_comment_posts(
@@ -2865,12 +2895,21 @@ class ChannelLibraryService:
             try:
                 async with self.gate.scan_permit():
                     self._mark_request_started()
+                    started = time.monotonic()
                     try:
                         return await self.client.get_messages(
                             library["chat_id"], list(batch_ids)
                         )
                     finally:
                         self._mark_request_finished()
+                        elapsed = time.monotonic() - started
+                        if elapsed >= SLOW_REQUEST_WARNING_SEC:
+                            LOGGER.warning(
+                                "Scan request for library %s took %.0f s, "
+                                "probably waiting out a Telegram rate limit",
+                                library_id,
+                                elapsed,
+                            )
             except (errors.FloodWait,) + self._permanent_errors():
                 raise
             except self._transient_errors() as error:

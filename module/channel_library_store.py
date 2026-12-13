@@ -5181,17 +5181,62 @@ class ChannelLibraryStore(PackageCoverMixin):
             ).fetchone()
         return dict(row) if row is not None else None
 
-    def list_source_post_ids(self, library_id: int) -> list[int]:
+    def list_source_posts_to_refresh(
+        self,
+        library_id: int,
+        *,
+        checked_before: float,
+        recent_after: float,
+        stale_before: float,
+        stale_limit: int,
+    ) -> list[int]:
+        """列出这次扫描要重查评论数的主帖：近期的全部，老的只取最久没查的一批。
+
+        checked_before 传任务创建时间：被下载打断后接着扫时，本任务查过的不再查。
+        """
+
+        recent_date = datetime.datetime.fromtimestamp(
+            recent_after, datetime.timezone.utc
+        ).isoformat()
         with self.connect() as connection:
-            rows = connection.execute(
+            recent = connection.execute(
                 """
                 SELECT post_id FROM channel_source_posts
-                WHERE library_id = ?
-                ORDER BY post_id
+                WHERE library_id = ? AND updated_at < ? AND message_date >= ?
                 """,
-                (int(library_id),),
+                (int(library_id), checked_before, recent_date),
             ).fetchall()
-        return [int(row["post_id"]) for row in rows]
+            stale = connection.execute(
+                """
+                SELECT post_id FROM channel_source_posts
+                WHERE library_id = ? AND updated_at < ?
+                  AND (message_date IS NULL OR message_date < ?)
+                ORDER BY updated_at, post_id
+                LIMIT ?
+                """,
+                (
+                    int(library_id),
+                    min(checked_before, stale_before),
+                    recent_date,
+                    int(stale_limit),
+                ),
+            ).fetchall()
+        return sorted(int(row["post_id"]) for row in (*recent, *stale))
+
+    def mark_source_posts_checked(
+        self, library_id: int, post_ids: Sequence[int], now: Optional[float] = None
+    ) -> None:
+        """记下这些主帖刚查过；已删除的主帖取不到内容，也要记，否则每次都会重查。"""
+
+        now = time.time() if now is None else now
+        with self.connect() as connection:
+            connection.executemany(
+                """
+                UPDATE channel_source_posts SET updated_at = ?
+                WHERE library_id = ? AND post_id = ?
+                """,
+                [(now, int(library_id), int(post_id)) for post_id in post_ids],
+            )
 
     def upsert_source_posts(
         self,

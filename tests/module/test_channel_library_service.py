@@ -1437,7 +1437,7 @@ async def test_comment_mode_rescans_historical_post_only_when_count_changes(
                         caption=None,
                         media=None,
                         media_group_id=None,
-                        date=datetime.datetime(2026, 7, 29, tzinfo=UTC),
+                        date=datetime.datetime.now(UTC) - datetime.timedelta(days=1),
                         replies=SimpleNamespace(comments=self.comment_count),
                         raw=None,
                         audio=None,
