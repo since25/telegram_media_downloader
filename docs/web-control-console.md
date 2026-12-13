@@ -170,8 +170,9 @@ selection and media-item rows.
 
 ### 讨论组能不能访问
 
-频道会换讨论组，旧组之后可能变私有，里面的评论区包就下不了了。每天的增量扫描（以及手动触发的扫描）
-之后，服务对每个还有包的讨论组各取一条已知消息，Telegram 明确回答进不去的，记到
+频道会换讨论组，旧组之后可能变私有，里面的评论区包就下不了了。定时增量扫描之后（一天扫多次时
+只跟一次，距上次检查满 20 小时才查）以及每次手动触发的扫描之后，服务对每个还有包的讨论组各取一条
+已知消息，每个之间隔 4-6 秒，Telegram 明确回答进不去的，记到
 `channel_source_errors`；能取到的清除记录；超时、断线、限流不改变原来的结论。下载时遇到同样的回答
 也会记。资源包列表的 `channel_last_error` 给的是这个包自己来源的状态，所以旧讨论组失效不影响
 同一频道里的其他包。
@@ -242,10 +243,22 @@ The scheduler runs one channel scan at a time. A queued or active Telegram media
 For comment-enabled libraries, every visible source post is retained with its observed
 and successfully scanned comment counts. One source post's supported media comments form
 one stable package titled from the source post. Incremental scans first batch-refetch
-historical source posts and only rescan reply content when the visible count differs from
+source posts and only rescan reply content when the visible count differs from
 the successfully fetched count. If Telegram reports a new count before all replies are
-available, the lower fetched count remains the checkpoint so the next incremental retries.
+available, the lower fetched count remains the checkpoint so a later incremental retries.
 Comment package items retain the discussion-group chat ID and real comment message ID.
+
+重查主帖评论数的范围（2026-12-13 起不再每次查全部主帖）：
+
+- 发布 7 天内的主帖：每次扫描都查。
+- 更早的主帖：距上次检查满 7 天才到期，每个频道每次扫描最多查 50 条，先查最久没查的。
+  老帖上晚来的评论因此可能晚一周左右才进索引；每天只扫一次时，主帖多的频道一轮会更久。
+- 评论数一直对不上的主帖（数到了取不到）按同样的规则重试：7 天内每次扫描一次，之后大约每周一次。
+- 扫描被下载打断后接着扫，本次任务已经查过的主帖不再查。
+- 每批之后等 4-6 秒（用全量扫描的间隔），不用增量扫描的 1-2 秒。
+
+Pyrogram 遇到限流时会在请求内部自己等，不抛错，日志也被过滤掉。扫描取一批消息超过 10 秒时，日志会写
+`Scan request for library N took X s, probably waiting out a Telegram rate limit`，看限流就搜这一句。
 
 The Channels tab manages one optional global five-field cron expression and IANA
 timezone for all libraries. The singleton setting is stored in
@@ -259,6 +272,11 @@ is queued, running, paused, rate-limited, or stopped, the whole automatic sweep 
 Otherwise, a library with any recoverable scan is skipped individually. A latest-message
 check that finds no new ID creates no job for `messages` mode; `comments` and `both` still
 create a refresh job so old posts can receive late comments. Missed or skipped ticks are not accumulated.
+
+定时时间要避开频道集中发帖和补评论的时段，否则评论要等下一轮才补齐。现有频道多在北京时间
+20:00 到次日 5:00 更新，建议 `0 1,7,19 * * *`（Asia/Shanghai）。增量扫描看不到已入库频道消息的编辑、
+补媒体和删除，也看不到评论总数没变的替换；没有定期全量扫描。
+
 New tails are persisted into the same FIFO scan scheduler as manual work, so the cron
 watcher never starts a parallel Telegram scanner.
 
