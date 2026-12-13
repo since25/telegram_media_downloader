@@ -48,8 +48,8 @@ def test_system_metrics_remain_login_protected():
     finally:
         app.config["LOGIN_DISABLED"] = old_login_disabled
 
-    assert resp.status_code == 302
-    assert "/login" in resp.headers["Location"]
+    assert resp.status_code == 401
+    assert resp.get_json()["error_code"] == "unauthorized"
 
 
 def test_system_metrics_shape(monkeypatch):

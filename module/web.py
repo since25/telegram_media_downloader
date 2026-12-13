@@ -17,7 +17,16 @@ from pathlib import Path
 from typing import Any, Optional
 
 import psutil
-from flask import Flask, jsonify, make_response, render_template, request, session
+from flask import (
+    Flask,
+    jsonify,
+    make_response,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
 from flask_login import LoginManager, UserMixin, login_required, login_user, logout_user
 
 import utils
@@ -52,7 +61,12 @@ from module.download_operations import (
     DownloadOperations,
     get_compatibility_operations,
 )
-from module.task_state import TaskStatus, WorkflowSnapshot, get_task_store
+from module.task_state import (
+    TaskStatus,
+    TaskTransitionError,
+    WorkflowSnapshot,
+    get_task_store,
+)
 from module.task_state import FileStatus, TERMINAL_TASK_STATUSES, mask_display_name
 from module.telegram_activity import get_telegram_activity_gate
 from module.web_commands import (
@@ -82,6 +96,20 @@ _flask_app.config.update(
 _login_manager = LoginManager()
 _login_manager.login_view = "login"
 _login_manager.init_app(_flask_app)
+
+
+@_login_manager.unauthorized_handler
+def _unauthorized():
+    """数据接口回 401 JSON，页面请求仍跳登录页。"""
+
+    if request.path.startswith(("/api/", "/get_")):
+        return (
+            jsonify({"error_code": "unauthorized", "message": "登录已过期"}),
+            401,
+        )
+    return redirect(url_for(_login_manager.login_view, next=request.path))
+
+
 _web_auth_state: Optional[WebAuthState] = None
 _login_attempt_limiter = LoginAttemptLimiter()
 _current_app: Optional[Application] = None
@@ -371,6 +399,9 @@ def index():
     """Index html"""
     return render_template(
         "index.html",
+        version=utils.__version__,
+        publishing_enabled=getattr(_current_app, "resource_bot_store", None)
+        is not None,
         download_state=(
             "pause" if get_download_state() is DownloadState.Downloading else "continue"
         ),
@@ -2035,7 +2066,7 @@ def get_download_list():
     for (task_id, chat_id, message_id), value in download_result.items():
         is_already_down = value["down_byte"] == value["total_size"]
 
-        if already_down and not is_already_down:
+        if already_down != is_already_down:
             continue
 
         download_speed = format_byte(value["download_speed"]) + "/s"
@@ -3214,6 +3245,11 @@ def retry_task(task_id: str):
             )
         except WebCommandTimeout:
             return jsonify({"ok": False, "error": "retry scheduling timed out"}), 503
+        except TaskTransitionError:
+            return (
+                jsonify({"ok": False, "error": "当前任务状态不能重试"}),
+                409,
+            )
         except RuntimeError:
             return jsonify({"ok": False, "error": "service unavailable"}), 503
         if scheduled:

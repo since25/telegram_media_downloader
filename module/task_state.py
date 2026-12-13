@@ -137,6 +137,23 @@ FAILED_FILE_STATUSES = {FileStatus.FAILED, FileStatus.UPLOAD_FAILED}
 SKIPPED_FILE_STATUSES = {FileStatus.SKIPPED}
 
 
+def _has_upload_failure(task: "TaskSnapshot") -> bool:
+    return any(
+        item.status == FileStatus.UPLOAD_FAILED for item in task.files.values()
+    )
+
+
+def _settle_completed_status(task: "TaskSnapshot") -> None:
+    """有文件上传失败的任务不能记成「已完成」。
+
+    任务的下载计数不含上传结果，而且最后一个下载完成时别的文件可能还在上传，
+    所以凡是写入终态或文件状态时都在这里核对一次。
+    """
+
+    if task.status == TaskStatus.COMPLETED and _has_upload_failure(task):
+        task.status = TaskStatus.COMPLETED_WITH_ERRORS
+
+
 def _now() -> float:
     return time.time()
 
@@ -558,7 +575,11 @@ class TaskStateStore:
             existing = self._active.get(task_key) or self._completed.get(task_key)
             if existing is None:
                 return None
-            if existing.status not in RETRYABLE_TASK_STATUSES:
+            # 旧版本把上传失败的任务记成了 completed，不迁移数据，但允许重传
+            if existing.status not in RETRYABLE_TASK_STATUSES and not (
+                existing.status == TaskStatus.COMPLETED
+                and _has_upload_failure(existing)
+            ):
                 raise TaskTransitionError(
                     task_key,
                     existing.status,
@@ -652,6 +673,7 @@ class TaskStateStore:
             task.current_file = file_snapshot
             task.updated_at = transition_time
             task.refresh_counts_from_files()
+            _settle_completed_status(task)
 
             if self.storage_path:
                 with self._connect() as connection:
@@ -845,6 +867,7 @@ class TaskStateStore:
             }
 
     def _move_completed(self, task_key: str, task: TaskSnapshot) -> None:
+        _settle_completed_status(task)
         self._active.pop(task_key, None)
         self._completed[task_key] = task
         evicted_keys = []

@@ -42,6 +42,22 @@ details load the first 50 package rows from the package-progress endpoint. Backg
 polling keeps the last successful detail render visible, prevents overlapping task/detail
 requests, and no longer replaces the panel with a loading state every second.
 
+任务终态：只要有文件是 `upload_failed`，任务就记为 `completed_with_errors`，不会记成
+`completed`（状态取值没有新增）。更早记成 `completed` 的任务不迁移，但仍可调用
+`POST /api/tasks/<task_id>/retry` 重传本地保留的文件；状态不允许重试时返回 `409` 和原因。
+
+页面刷新规则（2026-12-13）：
+
+- 定时刷新的内容没有变化时不重写页面，不打断焦点、横向滚动和已展开的内容。
+- 任务详情超过 50 行时用“加载更多”翻页；进行中的任务每次只重取已展开页中的一页，
+  已结束且没有变化的任务不再重复取明细。
+- 资源包页和关键词监控历史记住已翻开的页，定时刷新每次只重取其中一页；资源包页的
+  顶部计数与已选汇总隔次交替刷新，单次请求数与之前相同。
+- 资源包页只有点“筛选”“清除”、计数标签或跨页跳转时才改变生效的筛选条件，
+  输入中的内容不会被定时刷新提交。
+- 取消进行中的任务、取消发布排队前需要确认（尚未开始的单链接预览除外）。
+- 未配置资源 Bot 时不显示“发布”页签。
+
 `web_tasks.sqlite3` uses additive schema version 1. Existing version-0 databases gain
 persisted upload byte/speed fields on startup without rebuilding either table; a database
 created by newer code is rejected instead of silently downgrading its schema marker.
@@ -133,6 +149,10 @@ response. Successful login clears the client failure history. Sessions expire af
 twelve hours without sliding refresh, request bodies are capped at 1 MiB, cookies are
 HTTP-only and SameSite Lax, and `web_secure_cookie` must be enabled for production HTTPS
 deployment. Changing that setting requires a restart.
+
+未登录或会话过期时，`/api/*` 与 `/get_*` 返回 `401` 和
+`{"error_code": "unauthorized", "message": "登录已过期"}`，页面请求仍跳转登录页；
+网页收到后回到登录页。`/api/mcp/*`（Bearer 认证）和 `/healthz` 不受影响。
 
 登录失败限流默认按直连地址（`request.remote_addr`）计数，任何 `X-Forwarded-For` 头都被忽略。
 部署在反向代理（如 Cloudflare）之后时，可在 `config.yaml` 设置 `web_trusted_proxy_count: N`
@@ -566,7 +586,7 @@ To keep small 1 vCPU / 1 GiB servers responsive:
 
 - `GET /api/task-dashboard`: task summary plus current download speed. Optional `include=<task_id>` appends that retained task when it falls outside the listed 100. Each task row and file row now also carries `upload_progress` and `upload_speed` (task rows aggregate upload progress across their files).
 - `GET /api/tasks`: task summaries.
-- `GET /get_download_list?already_down=true|false`: live transfer rows keyed by
+- `GET /get_download_list?already_down=true|false`: `false` 只返回未下完的行，`true` 只返回已下完的行。Live transfer rows keyed by
   `task_id`, `chat`, and message `id`; existing filename, size, progress, speed, and
   save-path fields remain available.
 - `GET /get_upload_list`: rows for files currently uploading (chat, id, filename, total_size, upload_progress, upload_speed).

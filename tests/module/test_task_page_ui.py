@@ -63,8 +63,8 @@ def test_task_detail_has_unified_header_and_guards_async_identity():
     assert "if (state.taskPolling) return" in html
     assert "showLoading:false" in html
     assert "task.task_type === 'channel_library'" in html
-    assert "`/api/tasks/${task.task_id}/packages?page=1&page_size=50`" in html
-    assert "`/api/tasks/${task.task_id}/files?page=1&page_size=50`" in html
+    assert "`/api/tasks/${task.task_id}/packages?page=${page}&page_size=50`" in html
+    assert "`/api/tasks/${task.task_id}/files?page=${page}&page_size=50`" in html
     assert "const processed = Number(t.processed_count)" in html
     assert "task-package-title" in html
     assert "escapeHtml(p.title||'未命名资源包')" in html

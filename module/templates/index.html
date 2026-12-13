@@ -17,7 +17,7 @@
         <button type="button" class="app-tab" data-tab="tasks" role="tab" id="app_tab_tasks" aria-controls="tab_tasks" aria-selected="true" aria-current="page">任务</button>
         <button type="button" class="app-tab" data-tab="files" role="tab" id="app_tab_files" aria-controls="tab_files" aria-selected="false">文件</button>
         <button type="button" class="app-tab" data-tab="packages" role="tab" id="app_tab_packages" aria-controls="tab_packages" aria-selected="false">资源包</button>
-        <button type="button" class="app-tab" data-tab="publishing" role="tab" id="app_tab_publishing" aria-controls="tab_publishing" aria-selected="false">发布</button>
+        <button type="button" class="app-tab" data-tab="publishing" role="tab" id="app_tab_publishing" aria-controls="tab_publishing" aria-selected="false"{% if not publishing_enabled %} hidden{% endif %}>发布</button>
         <button type="button" class="app-tab" data-tab="channel-library" role="tab" id="app_tab_channel_library" aria-controls="tab_channel-library" aria-selected="false">频道</button>
         <button type="button" class="app-tab" data-tab="keyword-monitor" role="tab" id="app_tab_keyword_monitor" aria-controls="tab_keyword-monitor" aria-selected="false">关键词监控</button>
         <button type="button" class="app-tab" data-tab="config" role="tab" id="app_tab_config" aria-controls="tab_config" aria-selected="false">高级配置</button>
@@ -34,20 +34,20 @@
       <div class="tab-panel active" id="tab_tasks" role="tabpanel" aria-labelledby="app_tab_tasks">
 
         <!-- command / submit bar -->
-        <div class="card blueprint" style="flex-direction:row;align-items:flex-end;gap:16px;padding:18px 20px">
+        <div class="card blueprint task-submit">
           <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
-          <div class="field" style="flex:1">
+          <div class="field task-submit-link">
             <label>粘贴 Telegram 链接</label>
             <input class="input nums" id="web_task_link" style="font-family:ui-monospace,Menlo,monospace;font-size:13px" placeholder="https://t.me/c/xxxxxxx/xxx">
           </div>
-          <div class="field" style="flex:none">
+          <div class="field">
             <label>模式</label>
             <div class="seg">
               <label class="seg-opt"><input type="radio" name="web_task_mode" value="preview" checked>预览</label>
               <label class="seg-opt"><input type="radio" name="web_task_mode" value="prescan">预扫描</label>
             </div>
           </div>
-          <div class="field" id="web_task_count_field" style="flex:none;width:96px;display:none">
+          <div class="field" id="web_task_count_field" style="width:96px;display:none">
             <label>消息数</label>
             <input class="input nums" id="web_task_count" type="number" min="1" max="10000" value="2000">
           </div>
@@ -59,7 +59,7 @@
         </div>
 
         <!-- stat strip -->
-        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:14px">
+        <div class="stat-strip">
           <div class="card blueprint" style="gap:4px;padding:12px 14px">
             <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
             <div class="card-kicker">进行中</div>
@@ -88,31 +88,30 @@
           <div style="display:flex;align-items:center;gap:9px;padding:11px 16px;border-bottom:1px solid var(--color-divider)">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--color-accent)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
             <span style="font-family:var(--font-heading);font-weight:600;font-size:15px">系统监控</span>
-            <span class="text-muted" style="font-size:11.5px">每秒刷新</span>
           </div>
-          <div style="display:flex;align-items:stretch">
-            <div style="flex:1;padding:12px 16px;border-right:1px solid var(--color-divider);display:flex;flex-direction:column;gap:5px">
+          <div class="sys-grid">
+            <div class="sys-cell" style="gap:5px">
               <span class="card-kicker" style="color:var(--color-neutral-600)">下行速度</span>
               <span style="font-family:var(--font-heading);font-size:22px;line-height:1" class="nums" id="sys_dl">—</span>
             </div>
-            <div style="flex:1;padding:12px 16px;border-right:1px solid var(--color-divider);display:flex;flex-direction:column;gap:5px">
+            <div class="sys-cell" style="gap:5px">
               <span class="card-kicker" style="color:var(--color-accent)">上行速度 · 上传</span>
               <span style="font-family:var(--font-heading);font-size:22px;line-height:1;color:var(--color-accent-700)" class="nums" id="sys_ul">—</span>
             </div>
-            <div style="flex:1.9;padding:12px 16px;border-right:1px solid var(--color-divider);display:flex;flex-direction:column;gap:7px">
+            <div class="sys-cell sys-disk" style="gap:7px">
               <div style="display:flex;align-items:center;justify-content:space-between">
-                <span class="card-kicker" style="color:var(--color-neutral-600)">磁盘 · /downloads</span>
+                <span class="card-kicker" style="color:var(--color-neutral-600)">磁盘</span>
                 <span class="tag tag-outline" id="sys_disk_warn" hidden style="gap:4px;padding:1px 7px"></span>
               </div>
               <div class="track" id="sys_disk_track" style="height:8px"><i style="width:0%"></i></div>
               <div class="nums text-muted" id="sys_disk_text" style="font-size:11.5px">—</div>
             </div>
-            <div style="flex:1;padding:12px 16px;border-right:1px solid var(--color-divider);display:flex;flex-direction:column;gap:6px">
+            <div class="sys-cell">
               <span class="card-kicker" style="color:var(--color-neutral-600)">CPU</span>
               <span style="font-family:var(--font-heading);font-size:22px;line-height:1" class="nums" id="sys_cpu">—</span>
               <div class="track" id="sys_cpu_track" style="height:5px"><i style="width:0%"></i></div>
             </div>
-            <div style="flex:1;padding:12px 16px;display:flex;flex-direction:column;gap:6px">
+            <div class="sys-cell">
               <span class="card-kicker" style="color:var(--color-neutral-600)">内存</span>
               <span style="font-family:var(--font-heading);font-size:22px;line-height:1" class="nums" id="sys_mem">—</span>
               <div class="track" id="sys_mem_track" style="height:5px"><i style="width:0%"></i></div>
@@ -328,7 +327,6 @@
         <form class="channel-cron-band" id="channel_incremental_scan_form">
           <div class="channel-cron-heading">
             <strong>自动增量扫描</strong>
-            <span>全部频道共用一套计划，也可随时手动扫一遍</span>
           </div>
           <div class="channel-cron-body">
             <div class="channel-cron-fields">
@@ -381,7 +379,6 @@
                     <span id="channel_library_status"></span>
                   </div>
                   <div class="channel-library-meta nums" id="channel_library_meta">—</div>
-                  <div class="channel-library-rate">扫描任务按创建时间进入全局队列</div>
                 </div>
                 <div class="channel-library-controls" id="channel_library_scan_controls"></div>
               </header>
@@ -391,7 +388,6 @@
               <section class="channel-library-stats" id="channel_library_stats" aria-label="频道统计">
                 <header class="channel-section-heading">
                   <strong>资源概览</strong>
-                  <span>当前稳定索引</span>
                 </header>
                 <div class="channel-stat-grid">
                   <div class="channel-stat">
@@ -414,7 +410,6 @@
                 <div class="channel-operation-section">
                   <header class="channel-section-heading">
                     <strong>运行信息</strong>
-                    <span>索引与扫描状态</span>
                   </header>
                   <div class="channel-operation-grid">
                     <div class="channel-operation">
@@ -464,7 +459,6 @@
                 <div class="channel-keyword-section">
                   <header class="channel-section-heading">
                     <strong>监控关键词分布</strong>
-                    <span>当前启用的监控组</span>
                   </header>
                   <div id="channel_keyword_distribution" class="channel-keyword-distribution"></div>
                 </div>
@@ -500,15 +494,15 @@
               <div class="keyword-monitor-terms">
                 <div class="field">
                   <label for="keyword_required">必要关键词</label>
-                  <textarea class="input" id="keyword_required" rows="7"></textarea>
+                  <textarea class="input" id="keyword_required" rows="7" placeholder="每行一个关键词"></textarea>
                 </div>
                 <div class="field">
                   <label for="keyword_match">命中关键词</label>
-                  <textarea class="input" id="keyword_match" rows="7" required></textarea>
+                  <textarea class="input" id="keyword_match" rows="7" placeholder="每行一个关键词" required></textarea>
                 </div>
                 <div class="field">
                   <label for="keyword_blacklist">黑名单关键词</label>
-                  <textarea class="input" id="keyword_blacklist" rows="7"></textarea>
+                  <textarea class="input" id="keyword_blacklist" rows="7" placeholder="每行一个关键词"></textarea>
                 </div>
               </div>
               <div class="keyword-monitor-actions">
@@ -573,10 +567,6 @@
               <span style="font-family:var(--font-heading);font-weight:600;font-size:16px">上传中</span>
               <span class="tag tag-accent" id="ul_count">0</span>
             </div>
-            <span style="display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--color-neutral-600)">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 13V2l4 4"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7"/></svg>
-              rclone → tg-media/incoming
-            </span>
           </div>
           <div class="table-scroll">
             <table class="table" style="font-size:13px">
@@ -611,7 +601,7 @@
         <div class="card blueprint" style="gap:14px;padding:16px 18px">
           <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
           <div class="cfg-title"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--color-accent)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span>存储</span></div>
-          <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:14px">
+          <div class="cfg-grid cfg-grid-storage">
             <div class="field"><label>保存路径</label><input class="input" id="save_path"></div>
             <div class="field"><label>日期格式</label><input class="input" id="date_format"></div>
             <div class="field"><label>启动超时（秒）</label><input class="input nums" id="start_timeout" type="number" min="1" max="3600"></div>
@@ -619,11 +609,11 @@
         </div>
 
         <!-- 并发 + Web 服务 -->
-        <div style="display:grid;grid-template-columns:1.4fr 1fr;gap:16px">
+        <div class="cfg-grid cfg-grid-cards">
           <div class="card blueprint" style="gap:14px;padding:16px 18px">
             <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
             <div class="cfg-title"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--color-accent)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg><span>并发</span></div>
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
+            <div class="cfg-grid cfg-grid-pair">
               <div class="field"><label>工作线程</label><input class="input nums" id="max_download_task" type="number" min="1" max="32"></div>
               <div class="field"><label>TG 传输通道</label><input class="input nums" id="max_concurrent_transmissions" type="number" min="1" max="200"></div>
             </div>
@@ -636,7 +626,7 @@
           <div class="card blueprint" style="gap:14px;padding:16px 18px">
             <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
             <div class="cfg-title"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--color-accent)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg><span>Web 服务</span></div>
-            <div style="display:grid;grid-template-columns:1.3fr 1fr;gap:14px">
+            <div class="cfg-grid cfg-grid-web">
               <div class="field"><label>主机</label><input class="input nums" id="web_host"></div>
               <div class="field"><label>端口</label><input class="input nums" id="web_port" type="number" min="1" max="65535"></div>
             </div>
@@ -652,7 +642,7 @@
             <label style="display:block;font-size:12px;margin-bottom:7px;color:color-mix(in srgb,var(--color-text) 70%,transparent)">下载类型</label>
             <div id="media_type_chips" style="display:flex;gap:8px;flex-wrap:wrap"></div>
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:14px">
+          <div class="cfg-grid cfg-grid-formats">
             <div class="field"><label>音频格式</label><input class="input" id="format_audio" placeholder="mp3, flac, m4a"></div>
             <div class="field"><label>文档格式</label><input class="input" id="format_document" placeholder="pdf, zip, epub"></div>
             <div class="field"><label>视频格式</label><input class="input" id="format_video" placeholder="mp4, mkv, mov"></div>
@@ -663,7 +653,7 @@
         <div class="card blueprint" style="gap:14px;padding:16px 18px">
           <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
           <div class="cfg-title"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--color-accent)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2"/><path d="M9 20h6"/><path d="M12 4v16"/></svg><span>命名</span></div>
-          <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:16px;align-items:start">
+          <div class="cfg-grid cfg-grid-naming">
             <div><label style="display:block;font-size:12px;margin-bottom:7px;color:color-mix(in srgb,var(--color-text) 70%,transparent)">目录组成</label><div id="path_prefix_chips" style="display:flex;gap:8px;flex-wrap:wrap"></div></div>
             <div><label style="display:block;font-size:12px;margin-bottom:7px;color:color-mix(in srgb,var(--color-text) 70%,transparent)">文件名组成</label><div id="name_prefix_chips" style="display:flex;gap:8px;flex-wrap:wrap"></div></div>
             <div class="field" style="width:110px"><label>分隔符</label><input class="input" id="file_name_prefix_split"></div>
@@ -674,7 +664,7 @@
         <div class="card blueprint" style="gap:14px;padding:16px 18px">
           <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
           <div class="cfg-title"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--color-accent)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 13V2l4 4"/><path d="M12 6 8 2"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7"/></svg><span>上传</span></div>
-          <div style="display:grid;grid-template-columns:1fr 2fr 2fr;gap:14px">
+          <div class="cfg-grid cfg-grid-upload">
             <div class="field"><label>适配器</label><select class="input" id="upload_adapter"><option value="rclone">rclone</option><option value="aligo">aligo</option></select></div>
             <div class="field"><label>远程目录</label><input class="input" id="remote_dir"></div>
             <div class="field"><label>rclone 路径</label><input class="input" id="rclone_path" readonly aria-describedby="rclone_path_hint"><div id="rclone_path_hint" class="text-muted" style="font-size:12px;margin-top:4px">需在服务器的 config.yaml 中修改</div></div>
@@ -736,10 +726,13 @@
         detail:null, polling:false, cronSettings:null, previewKey:null,
         previewLoadingKey:null, previewItems:[], previewExpandedItems:{}, previewError:null,
       }, aggregate:{items:[],nextCursor:null,expandedItems:{},selection:null,loading:false,
-        pendingLibraryId:null,pendingPackageId:null,counts:null},
+        pendingLibraryId:null,pendingPackageId:null,counts:null,
+        pages:[],applied:null,queue:Promise.resolve(),pending:0,tick:0},
+      detailPager:null, detailDoneKey:null, prescanExpanded:new Set(), prescanFiles:{}, prescanPackageCache:{},
       pinnedTaskId:null, taskFocusPackageId:null,
       keywordMonitor:{groups:[],selectedGroupId:null,history:[],historyNextCursor:null,
-        summary:null,retrying:false,draftDirty:false,draft:null},
+        summary:null,retrying:false,draftDirty:false,draft:null,
+        pages:[],polling:false,tick:0},
       resourceDelivery:{items:[],payload:null,polling:false,filter:'all',disabled:false} };
     let taskFilter = 'all';
 
@@ -755,6 +748,64 @@
     };
     const icon = (name, sz=11, sw=1.5) =>
       `<svg width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]||''}</svg>`;
+
+    // 内容没变就不重写：定时刷新不打断焦点、选区和横向滚动。
+    function setHTML(el, html){
+      if (el._html === html) return;
+      const scrolls = [...el.querySelectorAll('.table-scroll')].map(x=>x.scrollLeft);
+      el._html = html;
+      el.innerHTML = html;
+      el.querySelectorAll('.table-scroll').forEach((x,i)=>{ x.scrollLeft = scrolls[i]||0; });
+    }
+    // 登录过期时回登录页，不把它当成空数据。
+    async function appFetch(url, options){
+      const response = await fetch(url, options);
+      if (response.status === 401
+          || (response.redirected && new URL(response.url).pathname === '/login')){
+        stopPolling();
+        location.href = '/login';
+        throw new Error('登录已过期');
+      }
+      return response;
+    }
+    // 翻过页的列表：每页记着自己的游标，定时刷新时一次只重取其中一页。
+    const pagedItems = (pages, key) =>
+      [...new Map(pages.flatMap(page=>page.items).map(item=>[key(item),item])).values()];
+    function replacePage(pages, index, data, key){
+      const old = pages[index] ? pages[index].items : [], fresh = data.items||[];
+      const ids = new Set(fresh.map(key));
+      let last = -1;
+      old.forEach((item,i)=>{ if (ids.has(key(item))) last = i; });
+      const next = data.next_cursor||null;
+      // 这一页里插进了新记录时，被挤出去的旧记录留着，下一页的游标接不到它们。
+      const items = next && last >= 0 ? [...fresh, ...old.slice(last+1)] : fresh;
+      pages[index] = {cursor: pages[index] ? pages[index].cursor : null, items,
+        next: index < pages.length-1 && next ? pages[index].next : next};
+      if (!next) pages.length = index+1;
+    }
+    const ERROR_TEXT = {
+      'link is required':'请输入链接',
+      'unsupported telegram link':'不支持这个链接',
+      'unsupported prescan link':'这个链接不支持预扫描',
+      'another web prescan is already running':'已有预扫描在进行',
+      'service unavailable':'服务暂时不可用',
+      'task not found':'任务不存在',
+      'task cannot be cancelled':'这个任务现在不能取消',
+      'runtime handle is unavailable':'任务已脱离运行进程，无法取消',
+      'cancellation timed out':'取消超时，请重试',
+      'retry scheduling timed out':'重试超时，请稍后再看',
+      'task has no retryable failures':'没有可重试的失败项',
+      'task has no retained upload failures':'没有可重传的本地文件',
+      'retry requires persisted original command metadata':'这类任务不支持重试',
+      'task is not waiting for confirmation':'任务不在待确认状态',
+      'prescan has already been confirmed':'预扫描已经开始下载',
+      'select at least one package':'请至少选一个包',
+      'only terminal tasks can be cleared':'只能清除已结束的任务',
+      'settings update timed out':'保存超时，请重试',
+    };
+    const errorText = error => ERROR_TEXT[error] || error;
+    const TASK_SOURCE = {web:'网页', bot:'机器人', channel_library:'频道库'};
+    const TASK_TYPE = {channel_library:'资源包', package:'资源包', comment:'评论区', prescan:'预扫描', unknown:'其他'};
 
     // status → tag (单色;告警不用红)
     const TASK_STATUS_TAG = {
@@ -822,18 +873,18 @@
         const message = taskFilter === 'active' ? '当前没有进行中的任务'
                       : taskFilter === 'done' ? '当前没有已完成的任务'
                       : '暂无下载任务';
-        tbody.innerHTML = `<tr class="task-empty-row"><td colspan="5">${message}</td></tr>`;
+        setHTML(tbody, `<tr class="task-empty-row"><td colspan="5">${message}</td></tr>`);
         return;
       }
-      tbody.innerHTML = filtered.map(t => {
+      setHTML(tbody, filtered.map(t => {
         const selected = t.task_id === state.selectedTaskId;
         const title = t.title || '未命名任务';
         const failed = Number(t.failed_count) || 0;
         return `<tr data-id="${escapeHtml(t.task_id)}" data-type="${escapeHtml(t.task_type||'')}" aria-selected="${selected}" tabindex="0">
           <td><div class="task-primary" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
             <div class="task-secondary">
-              <span>${escapeHtml(t.source||'—')}</span><span class="task-secondary-separator" aria-hidden="true">·</span>
-              <span>${escapeHtml(t.task_type||'—')}</span><span class="task-secondary-separator" aria-hidden="true">·</span>
+              <span>${escapeHtml(TASK_SOURCE[t.source]||t.source||'—')}</span><span class="task-secondary-separator" aria-hidden="true">·</span>
+              <span>${escapeHtml(TASK_TYPE[t.task_type]||t.task_type||'—')}</span><span class="task-secondary-separator" aria-hidden="true">·</span>
               <span class="nums" title="${escapeHtml(t.task_id)}">${escapeHtml(shortId(t.task_id))}</span>
             </div></td>
           <td>${statusTag(t.status)}</td>
@@ -844,7 +895,7 @@
             <span><b>${Number(t.skipped_count)||0}</b><em>跳过</em></span>
           </div></td>
           <td class="task-actions"><div>${taskActions(t)}</div></td></tr>`;
-      }).join('');
+      }).join(''));
     }
 
     function renderSystem(sys) {
@@ -867,7 +918,7 @@
       $('#sys_mem').textContent = `${mb(sys.mem_used)} / ${mb(sys.mem_total)} MB`;
     }
 
-    async function getJSON(url){ const r = await fetch(url); return r.json(); }
+    async function getJSON(url){ const r = await appFetch(url); return r.json(); }
     async function postJSON(url, body){ const r = await mutationFetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined}); return r.json(); }
 
     async function pollTasks() {
@@ -950,10 +1001,10 @@
       const jobs = (payload.items||[]).filter(resourceDeliveryMatchesFilter);
       const rows = $('#resource_delivery_rows');
       if (!jobs.length){
-        rows.innerHTML = '<tr class="task-empty-row"><td colspan="7">当前筛选下没有发布任务</td></tr>';
+        setHTML(rows, '<tr class="task-empty-row"><td colspan="7">当前筛选下没有发布任务</td></tr>');
         return;
       }
-      rows.innerHTML = jobs.map(job => {
+      setHTML(rows, jobs.map(job => {
         const target = job.target_title || String(job.target_chat_id);
         const targetUsername = job.target_username ? ` · @${job.target_username}` : '';
         const source = job.source_title || '来源频道未知';
@@ -977,7 +1028,7 @@
             <div class="text-muted resource-delivery-result" title="${escapeHtml(result)}">${escapeHtml(result)}</div></td>
           <td class="resource-delivery-actions">${resourceDeliveryActions(job)}</td>
         </tr>`;
-      }).join('');
+      }).join(''));
     }
     async function pollResourceDeliveries(){
       if (state.resourceDelivery.polling) return;
@@ -987,12 +1038,8 @@
         const payload = await channelRequest('/api/resource-deliveries?page=1&page_size=100');
         if (payload.disabled) {
           state.resourceDelivery.disabled = true;
-          const panel = document.querySelector('[data-panel="resource-delivery"]');
-          if (panel) panel.hidden = true;
-          if (state.timers.publishing) {
-            clearInterval(state.timers.publishing);
-            delete state.timers.publishing;
-          }
+          $('#app_tab_publishing').hidden = true;
+          if ($('#tab_publishing').classList.contains('active')) $('#app_tab_tasks').click();
           return;
         }
         state.resourceDelivery.items = payload.items || [];
@@ -1022,37 +1069,41 @@
         not_found:'资源已不可用',
         waiting_for_disk_space:'等待磁盘空间',
         cancelled:'任务已取消',
+        package_exceeds_disk_capacity:'磁盘放不下',
+        channel_unavailable:'来源进不去',
+        upload_source_removed:'本地源文件已清理',
       })[error] || error;
     }
     function setDetailMeta(task, countText=''){
       const parts = [
-        `<span>${escapeHtml(task.source||'来源未知')}</span>`,
-        `<span>${escapeHtml(task.task_type||'类型未知')}</span>`,
+        `<span>${escapeHtml(TASK_SOURCE[task.source]||task.source||'来源未知')}</span>`,
+        `<span>${escapeHtml(TASK_TYPE[task.task_type]||task.task_type||'类型未知')}</span>`,
         `<span class="nums" title="${escapeHtml(task.task_id)}">${escapeHtml(task.task_id)}</span>`,
       ];
       if (countText) parts.push(`<span>${escapeHtml(countText)}</span>`);
       if (task.error)
         parts.push(`<span class="task-detail-error">${escapeHtml(taskErrorLabel(task.error))}</span>`);
-      $('#detail_meta').innerHTML = parts.join('<span aria-hidden="true">·</span>');
+      setHTML($('#detail_meta'), parts.join('<span aria-hidden="true">·</span>'));
     }
     function renderDetailError(task, generation, message='无法加载任务明细'){
       if (!isCurrentDetail(task, generation)) return;
-      $('#detail_body').innerHTML = `<div class="task-detail-empty">${escapeHtml(message)}</div>`;
+      setHTML($('#detail_body'), `<div class="task-detail-empty">${escapeHtml(message)}</div>`);
     }
     function renderCurrentFile(task){
       const box = $('#detail_current_file'), file = task.current_file;
       if (!['downloading','uploading'].includes(task.status) || !file || !file.filename){
         box.hidden = true;
-        box.innerHTML = '';
+        setHTML(box, '');
         return;
       }
       const uploading = task.status === 'uploading';
       const progress = Number(uploading ? file.upload_progress : file.download_progress) || 0;
-      const speed = uploading ? file.upload_speed : file.download_speed;
+      const speed = Number(uploading ? file.upload_speed_bytes : file.download_speed_bytes) > 0
+        ? (uploading ? file.upload_speed : file.download_speed) : '';
       box.hidden = false;
-      box.innerHTML = `<span class="task-current-file-label">当前文件</span>
+      setHTML(box, `<span class="task-current-file-label">当前文件</span>
         <span class="task-current-file-name" title="${escapeHtml(file.filename)}">${escapeHtml(file.filename)}</span>
-        <span class="task-current-file-meta nums">${uploading?'上传中':'下载中'} · ${progress}%${speed?` · ${escapeHtml(speed)}`:''}</span>`;
+        <span class="task-current-file-meta nums">${uploading?'上传中':'下载中'} · ${progress}%${speed?` · ${escapeHtml(speed)}`:''}</span>`);
     }
     function detailTaskActions(task){
       if (task.task_type === 'prescan' && (task.needs_confirmation || task.status === 'waiting_confirmation'))
@@ -1065,19 +1116,24 @@
       if (showLoading) {
         ctrl.hidden = true;
         ctrl.style.display = '';
-        ctrl.innerHTML = '';
-        $('#detail_body').innerHTML = '<div class="task-detail-empty">正在加载任务明细</div>';
+        setHTML(ctrl, '');
+        setHTML($('#detail_body'), '<div class="task-detail-empty">正在加载任务明细</div>');
         setDetailMeta(task);
       } else if (task.task_type !== 'prescan') {
         ctrl.hidden = true;
         ctrl.style.display = '';
-        ctrl.innerHTML = '';
+        setHTML(ctrl, '');
       }
       $('#detail_title').textContent = title;
       $('#detail_title').title = title;
-      $('#detail_status').innerHTML = statusTag(task.status);
-      $('#detail_actions').innerHTML = detailTaskActions(task);
+      setHTML($('#detail_status'), statusTag(task.status));
+      setHTML($('#detail_actions'), detailTaskActions(task));
       renderCurrentFile(task);
+      if (!state.detailPager || state.detailPager.taskId !== task.task_id)
+        state.detailPager = {taskId:task.task_id, pages:[], want:1, tick:0, total:0};
+      // 已结束且没有变化的任务不再重复取明细。
+      const key = [task.task_id, task.status, task.updated_at, state.detailPager.want].join(':');
+      if (!showLoading && TERMINAL.includes(task.status) && state.detailDoneKey === key) return;
       if (state.detailRequestTaskId === task.task_id) return;
       const generation = ++state.detailGeneration;
       state.detailRequestTaskId = task.task_id;
@@ -1088,66 +1144,92 @@
       } else if (task.task_type === 'channel_library') {
         request = renderChannelTaskPackages(task, generation, showLoading);
       } else {
-        request = getJSON(`/api/tasks/${task.task_id}/files?page=1&page_size=50`)
+        request = loadDetailPages(task, showLoading,
+            page => `/api/tasks/${task.task_id}/files?page=${page}&page_size=50`)
           .then(full => {
-            if (!isCurrentDetail(task, generation)) return;
-            if (full.error) throw new Error(full.error);
-            renderFileTable(task, full.items||[], Number(full.total)||0);
+            if (!isCurrentDetail(task, generation)) return true;
+            renderFileTable(task, full.items, full.total);
           })
           .catch(() => {
             if (showLoading) renderDetailError(task, generation);
+            return false;
           });
       }
-      Promise.resolve(request).finally(() => {
+      Promise.resolve(request).then(ok => {
+        if (ok !== false && isCurrentDetail(task, generation)) state.detailDoneKey = key;
+      }).finally(() => {
         if (isCurrentDetail(task, generation)
             && state.detailRequestTaskId === task.task_id)
           state.detailRequestTaskId = null;
       });
     }
+    // 进行中的任务每次只重取一页（轮流）；刚选中或状态变化时把已展开的页取齐。
+    async function loadDetailPages(task, showLoading, url){
+      const pager = state.detailPager;
+      const all = [...Array(pager.want).keys()];
+      const missing = all.filter(i => !pager.pages[i]);
+      const targets = missing.length ? missing
+        : (showLoading || TERMINAL.includes(task.status)) ? all : [pager.tick++ % pager.want];
+      for (const i of targets){
+        const data = await getJSON(url(i+1));
+        if (!data || data.error) throw new Error('detail');
+        pager.pages[i] = data.items || [];
+        pager.total = Number(data.total) || 0;
+      }
+      const items = pager.pages.flat();
+      return {items, total: Math.max(pager.total, items.length)};
+    }
+    function detailMoreButton(shown, total){
+      return total > shown
+        ? '<div class="task-detail-more"><button type="button" class="btn btn-secondary" data-detail-more>加载更多</button></div>' : '';
+    }
     function fileStatusLabel(s){ return ({queued:'待下载',downloading:'下载中',downloaded:'已下载',
       uploading:'上传中',uploaded:'已上传',upload_failed:'上传失败',skipped:'跳过',failed:'失败'})[s]||s; }
 
     // ordinary task → flat file table
+    function fileRemark(f){
+      if (f.error) return taskErrorLabel(f.error);
+      if (f.status === 'uploading') return Number(f.upload_speed_bytes) > 0 ? f.upload_speed : '';
+      if (f.status === 'downloading') return Number(f.download_speed_bytes) > 0 ? f.download_speed : '';
+      return '';
+    }
     function renderFileTable(task, files, total=files.length){
       const countText = total > files.length
         ? `显示 ${files.length} / ${total} 个文件`
         : `${total} 个文件`;
       setDetailMeta(task, countText);
       if (!files.length){
-        $('#detail_body').innerHTML = '<div class="task-detail-empty">暂无文件明细</div>';
+        setHTML($('#detail_body'), '<div class="task-detail-empty">暂无文件明细</div>');
         return;
       }
-      $('#detail_body').innerHTML = `<div class="table-scroll"><table class="table task-detail-table">
+      setHTML($('#detail_body'), `<div class="table-scroll"><table class="table task-detail-table">
         <thead><tr><th style="padding-left:16px">消息 ID</th><th>状态</th><th>文件名</th><th>大小</th><th>进度</th><th style="padding-right:16px">备注</th></tr></thead>
         <tbody>${files.map(f=>`<tr><td class="nums" style="padding-left:16px">${escapeHtml(f.message_id)}</td><td>${escapeHtml(fileStatusLabel(f.status))}</td>
           <td class="task-file-name" title="${escapeHtml(f.filename||'')}">${escapeHtml(f.filename||'—')}</td><td class="nums">${escapeHtml(f.total_size||'—')}</td>
-          <td><div class="track task-file-progress"><i style="width:${Number(f.download_progress)||0}%"></i></div></td>
-          <td class="text-muted" style="font-size:12px;padding-right:16px">${escapeHtml(f.error||f.download_speed||'')}</td></tr>`).join('')}</tbody></table></div>`;
+          <td><div class="track task-file-progress"><i style="width:${Number(f.status==='uploading'?f.upload_progress:f.download_progress)||0}%"></i></div></td>
+          <td class="text-muted" style="font-size:12px;padding-right:16px">${escapeHtml(fileRemark(f))}</td></tr>`).join('')}</tbody></table></div>${detailMoreButton(files.length, total)}`);
     }
 
     async function renderChannelTaskPackages(task, generation, showLoading=true){
       let data;
       try {
-        data = await getJSON(`/api/tasks/${task.task_id}/packages?page=1&page_size=50`);
+        data = await loadDetailPages(task, showLoading,
+          page => `/api/tasks/${task.task_id}/packages?page=${page}&page_size=50`);
       } catch (_) {
         if (showLoading) renderDetailError(task, generation);
-        return;
+        return false;
       }
       if (!isCurrentDetail(task, generation)) return;
-      if (!data || data.error) {
-        if (showLoading) renderDetailError(task, generation);
-        return;
-      }
-      const items = data.items || [], total = Number(data.total)||items.length;
+      const items = data.items, total = data.total;
       const countText = total > items.length
         ? `显示 ${items.length} / ${total} 个资源包`
         : `${total} 个资源包`;
       setDetailMeta(task, countText);
       if (!items.length){
-        $('#detail_body').innerHTML = '<div class="task-detail-empty">暂无资源包明细</div>';
+        setHTML($('#detail_body'), '<div class="task-detail-empty">暂无资源包明细</div>');
         return;
       }
-      $('#detail_body').innerHTML = `<div class="table-scroll"><table class="table task-detail-table task-package-detail-table">
+      setHTML($('#detail_body'), `<div class="table-scroll"><table class="table task-detail-table task-package-detail-table">
         <thead><tr><th style="padding-left:16px">资源包</th><th>状态</th><th>进度</th><th>结果</th><th>媒体</th><th style="padding-right:16px">已知大小</th></tr></thead>
         <tbody>${items.map(p=>{
           const mediaCount = Number(p.media_count)||0;
@@ -1167,41 +1249,63 @@
             <td class="nums">${mediaCount}</td>
             <td class="nums" style="padding-right:16px">${escapeHtml(formatChannelBytes(p.known_total_size))}</td>
           </tr>`;
-        }).join('')}</tbody></table></div>`;
+        }).join('')}</tbody></table></div>${detailMoreButton(items.length, total)}`);
     }
+
+    // 预扫描展开的包记在 state 里，重绘时原样带回。
+    const expandedKey = (taskId, pkgId) => `${taskId}:${pkgId}`;
+    async function loadPrescanFiles(task){
+      const prefix = `${task.task_id}:`;
+      if (![...state.prescanExpanded].some(key=>key.startsWith(prefix))) return;
+      const cached = state.prescanFiles[task.task_id];
+      if (cached && cached.updatedAt === task.updated_at) return;
+      try {
+        const full = await getJSON(`/api/tasks/${task.task_id}`);
+        state.prescanFiles[task.task_id] = {updatedAt:task.updated_at, files:full.files||[]};
+      } catch (_) { /* 下次刷新再取 */ }
+    }
+    function prescanFileRow(taskId, pkgId){
+      const cached = state.prescanFiles[taskId];
+      if (!state.prescanExpanded.has(expandedKey(taskId, pkgId)) || !cached) return '';
+      return `<tr data-files-for="${pkgId}"><td></td><td colspan="7" style="padding-left:24px"><table class="table" style="font-size:12px">
+        ${cached.files.map(f=>`<tr><td class="nums">${escapeHtml(f.message_id)}</td><td>${escapeHtml(f.filename||'')}</td><td class="nums">${escapeHtml(f.total_size||'—')}</td><td>${escapeHtml(fileStatusLabel(f.status))}</td></tr>`).join('')}</table></td></tr>`;
+    }
+    const expandButton = (taskId, pkgId) =>
+      `<button class="btn btn-ghost channel-library-expand" data-expand="${pkgId}" aria-expanded="${state.prescanExpanded.has(expandedKey(taskId, pkgId))}">${icon('chevron',12)}</button>`;
 
     // prescan + waiting_confirmation → package list with selection controls + expandable files
     async function renderPrescanPackages(task, generation){
       let data;
       try { data = await getJSON(`/api/prescans/${task.task_id}/packages?page=1&page_size=200`); }
-      catch (_) { return renderDetailError(task, generation); }
+      catch (_) { renderDetailError(task, generation); return false; }
+      await loadPrescanFiles(task);
       if (!isCurrentDetail(task, generation)) return;
-      if (!data || data.error) return renderDetailError(task, generation);
+      if (!data || data.error) { renderDetailError(task, generation); return false; }
       const items = data.items || [], total = Number(data.total)||items.length;
       state.prescanRows[task.task_id] = items;
       setDetailMeta(task, `${total} 个包`);
       const ctrl = $('#prescan_controls'); ctrl.hidden = false; ctrl.style.display = 'flex';
       const selCount = items.filter(p=>p.selected).length;
       const selMedia = items.filter(p=>p.selected).reduce((a,p)=>a+p.media_count,0);
-      ctrl.innerHTML = `<button class="btn btn-secondary" data-pact="all">全选</button>
+      setHTML(ctrl, `<button class="btn btn-secondary" data-pact="all">全选</button>
         <button class="btn btn-ghost" data-pact="none">清空</button>
         <button class="btn btn-secondary" data-pact="delete" ${selCount?'':'disabled'}>删除所选</button>
         <span class="text-muted nums">已选 ${selCount} / ${total} 包 · ${selMedia} 媒体</span>
-        <button class="btn btn-primary blueprint" data-pact="confirm" style="margin-left:auto"><i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>下载所选</button>`;
+        <button class="btn btn-primary blueprint" data-pact="confirm" style="margin-left:auto"><i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>下载所选</button>`);
       if (!items.length){
-        $('#detail_body').innerHTML = '<div class="task-detail-empty">扫描中，等待生成资源包</div>';
+        setHTML($('#detail_body'), '<div class="task-detail-empty">扫描中，等待生成资源包</div>');
         return;
       }
-      $('#detail_body').innerHTML = `<div class="table-scroll"><table class="table task-detail-table">
+      setHTML($('#detail_body'), `<div class="table-scroll"><table class="table task-detail-table">
         <thead><tr><th style="padding-left:16px"></th><th>包</th><th>选择</th><th>消息区间</th><th>媒体</th><th>已知大小</th><th>标题</th><th style="padding-right:16px;text-align:right">操作</th></tr></thead>
         <tbody>${items.map(p=>`<tr data-pkg="${p.package_id}">
-          <td style="padding-left:16px"><button class="btn btn-ghost" data-expand="${p.package_id}" style="padding:2px">${icon('chevron',12)}</button></td>
+          <td style="padding-left:16px">${expandButton(task.task_id, p.package_id)}</td>
           <td class="nums">#${p.package_id}</td>
           <td>${p.selected?'<span class="tag tag-accent">已选</span>':'—'}</td>
           <td class="nums text-muted">${p.start_message_id}–${p.end_message_id}</td>
           <td class="nums">${p.media_count}</td><td class="nums">${p.known_total_size}</td><td>${escapeHtml(p.title)}</td>
           <td style="padding-right:16px;text-align:right"><button class="btn ${p.selected?'btn-secondary':'btn-primary blueprint'}" data-toggle="${p.package_id}" data-sel="${p.selected?0:1}">${p.selected?'':'<i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>'}${p.selected?'排除':'加入'}</button></td>
-        </tr>`).join('')}</tbody></table></div>`;
+        </tr>${prescanFileRow(task.task_id, p.package_id)}`).join('')}</tbody></table></div>`);
     }
     // controls (全选/清空/删除所选/下载所选) + task action + per-row toggle + expand
     $('#task_detail').addEventListener('click', async e => {
@@ -1209,6 +1313,10 @@
       const actionBtn = e.target.closest('button[data-act]');
       if (actionBtn){
         return runTaskAction(actionBtn);
+      }
+      if (e.target.closest('[data-detail-more]')){
+        state.detailPager.want += 1;
+        return renderDetail(state.lastTasksById[id], {showLoading:false});
       }
       const c = e.target.closest('[data-pact]');
       if (c){ const a=c.dataset.pact;
@@ -1218,19 +1326,19 @@
           const selectedCount = (state.prescanRows[id] || []).filter(p=>p.selected).length;
           if (!selectedCount || !confirm(`删除已选的 ${selectedCount} 个候选包？删除后需要重新扫描才能恢复。`)) return;
           const result = await postJSON(`/api/prescans/${id}/packages/delete-selected`);
-          if (result.error){ alert(result.error); return; }
+          if (result.error){ alert(errorText(result.error)); return; }
         }
         if (a==='confirm'){
           // 请求进行中禁用按钮，避免双击重复提交
           if (c.disabled) return;
           c.disabled = true;
-          try { const r=await postJSON(`/api/tasks/${id}/confirm`); if(r.error) alert(r.error); }
+          try { const r=await postJSON(`/api/tasks/${id}/confirm`); if(r.error) alert(errorText(r.error)); }
           finally { c.disabled = false; }
         }
-        return renderDetail(state.lastTasksById[id]); }
+        return renderDetail(state.lastTasksById[id], {showLoading:false}); }
       const t = e.target.closest('[data-toggle]');
       if (t){ await postJSON(`/api/prescans/${id}/packages/${t.dataset.toggle}/select`, {selected:t.dataset.sel==='1'});
-        return renderDetail(state.lastTasksById[id]); }
+        return renderDetail(state.lastTasksById[id], {showLoading:false}); }
       const x = e.target.closest('[data-expand]');
       if (x) return togglePackageFiles(id, x.dataset.expand);
     });
@@ -1239,55 +1347,54 @@
     // package therefore shows the task's whole file list rather than files scoped to that
     // package — there is no backend mapping to filter by. Revisit if/when the backend adds one.
     async function togglePackageFiles(taskId, pkgId){
-      const existing = $(`#task_detail tr[data-files-for="${pkgId}"]`);
-      if (existing){ existing.remove(); return; }
-      const generation = state.detailGeneration;
-      const full = await getJSON(`/api/tasks/${taskId}`);
-      if (generation !== state.detailGeneration || state.selectedTaskId !== taskId) return;
-      const row = $(`#task_detail tr[data-pkg="${pkgId}"]`);
-      if (!row) return;
-      const files = full.files||[];
-      const tr = document.createElement('tr'); tr.dataset.filesFor = pkgId;
-      tr.innerHTML = `<td></td><td colspan="7" style="padding-left:24px"><table class="table" style="font-size:12px">
-        ${files.map(f=>`<tr><td class="nums">${escapeHtml(f.message_id)}</td><td>${escapeHtml(f.filename||'')}</td><td class="nums">${escapeHtml(f.total_size||'—')}</td><td>${escapeHtml(fileStatusLabel(f.status))}</td></tr>`).join('')}</table></td>`;
-      row.after(tr);
+      const key = expandedKey(taskId, pkgId);
+      if (state.prescanExpanded.has(key)) state.prescanExpanded.delete(key);
+      else state.prescanExpanded.add(key);
+      state.detailDoneKey = null;
+      renderDetail(state.lastTasksById[taskId], {showLoading:false});
     }
 
     // prescan + downloading (confirmed) → per-package progress, only selected packages
     async function renderPrescanDownloading(task, generation){
       const ctrl = $('#prescan_controls');
-      let data;
-      try { data = await getJSON(`/api/prescans/${task.task_id}/packages?page=1&page_size=200`); }
-      catch (_) { return renderDetailError(task, generation); }
+      // 确认下载后的包清单不再变化，取到一次就够了。
+      let data = state.prescanPackageCache[task.task_id];
+      if (!data){
+        try { data = await getJSON(`/api/prescans/${task.task_id}/packages?page=1&page_size=200`); }
+        catch (_) { renderDetailError(task, generation); return false; }
+        if (data && !data.error && (data.items||[]).length && !['scanning','created'].includes(task.status))
+          state.prescanPackageCache[task.task_id] = data;
+      }
+      await loadPrescanFiles(task);
       if (!isCurrentDetail(task, generation)) return;
       const items = (data && data.items) || [];
       const prog = task.total_count ? Math.round((task.success_count+task.skipped_count)/task.total_count*100) : 0;
       ctrl.hidden = false; ctrl.style.display = 'flex';
-      ctrl.innerHTML = `<div class="task-overall-progress"><div class="track"><i style="width:${prog}%"></i></div>
-        <span class="nums text-muted">整体 ${task.success_count} / ${task.total_count} 媒体</span></div>`;
+      setHTML(ctrl, `<div class="task-overall-progress"><div class="track"><i style="width:${prog}%"></i></div>
+        <span class="nums text-muted">整体 ${task.success_count} / ${task.total_count} 媒体</span></div>`);
       if ((data && data.error) || !items.length){
         setDetailMeta(task, `整体 ${task.success_count} / ${task.total_count} 媒体`);
         const scanning = task.status === 'scanning' || task.status === 'created';
         const msg = scanning ? '扫描中，等待生成资源包' : '暂无资源包明细';
-        $('#detail_body').innerHTML = `<div class="task-detail-empty">${escapeHtml(msg)}</div>`;
+        setHTML($('#detail_body'), `<div class="task-detail-empty">${escapeHtml(msg)}</div>`);
         return;
       }
       const selected = items.filter(p=>p.selected);  // 仅选中的包参与下载
       setDetailMeta(task, `${selected.length} 个包`);
       if (!selected.length){
-        $('#detail_body').innerHTML = '<div class="task-detail-empty">暂无已选择的资源包</div>';
+        setHTML($('#detail_body'), '<div class="task-detail-empty">暂无已选择的资源包</div>');
         return;
       }
       // NOTE (known limitation): the backend exposes no per-package progress (FileSnapshot has no
       // package_id), so every row's track reuses the task-level `prog` as an approximation across
       // all selected packages rather than each package's own completion.
-      $('#detail_body').innerHTML = `<div class="table-scroll"><table class="table task-detail-table">
+      setHTML($('#detail_body'), `<div class="table-scroll"><table class="table task-detail-table">
         <thead><tr><th style="padding-left:16px"></th><th>包</th><th>状态</th><th>进度</th><th>媒体</th><th>大小</th><th style="padding-right:16px">标题</th></tr></thead>
         <tbody>${selected.map(p=>`<tr data-pkg="${p.package_id}">
-          <td style="padding-left:16px"><button class="btn btn-ghost" data-expand="${p.package_id}" style="padding:2px">${icon('chevron',12)}</button></td>
+          <td style="padding-left:16px">${expandButton(task.task_id, p.package_id)}</td>
           <td class="nums">#${p.package_id}</td><td>${statusTag(task.status)}</td>
           <td><div class="track task-file-progress"><i style="width:${prog}%"></i></div></td>
-          <td class="nums">${p.media_count}</td><td class="nums">${p.known_total_size}</td><td style="padding-right:16px">${escapeHtml(p.title)}</td></tr>`).join('')}</tbody></table></div>`;
+          <td class="nums">${p.media_count}</td><td class="nums">${p.known_total_size}</td><td style="padding-right:16px">${escapeHtml(p.title)}</td></tr>${prescanFileRow(task.task_id, p.package_id)}`).join('')}</tbody></table></div>`);
     }
 
     // ── channel library: server-backed master/detail state ──
@@ -1372,7 +1479,7 @@
       notice.innerHTML = `<span>${escapeHtml(message)}</span>`;
     }
     async function channelRequest(url, options={}){
-      const response = await fetch(url, options);
+      const response = await appFetch(url, options);
       const data = await response.json().catch(()=>({}));
       if (!response.ok){
         const error = new Error(data.message || '频道库请求失败');
@@ -1394,7 +1501,7 @@
     async function mutationFetch(url, options={}){
       const token = await ensureChannelCsrf();
       const headers = {'X-CSRF-Token': token, ...(options.headers || {})};
-      return fetch(url, {...options, headers});
+      return appFetch(url, {...options, headers});
     }
     async function channelApiWrite(method, url, body=null, extraHeaders={}){
       await ensureChannelCsrf();
@@ -1488,7 +1595,7 @@
       const rows = $('#channel_library_rows');
       $('#channel_library_empty').hidden = state.channel.libraries.length > 0;
       $('#channel_library_more').hidden = !state.channel.libraryNextCursor;
-      rows.innerHTML = state.channel.libraries.map(library => {
+      setHTML(rows, state.channel.libraries.map(library => {
         const selected = Number(library.id) === state.channel.selectedLibraryId;
         const scanStatus = library.scan && library.scan.status;
         const displayStatus = scanStatus && CHANNEL_ACTIVE_SCAN.has(scanStatus) ? scanStatus : library.status;
@@ -1498,7 +1605,7 @@
           <span class="channel-library-row-meta"><span>${channelStatusTag(displayStatus)}</span><span class="nums">${Number(count)||0} 包</span></span>
           <span class="channel-library-row-meta"><span>${escapeHtml(({messages:'仅消息',comments:'仅评论',both:'消息+评论'})[library.scan_mode] || '仅消息')}</span><span>${formatChannelTime(library.updated_at)}</span></span>
         </button>`;
-      }).join('');
+      }).join(''));
     }
 
     async function loadChannelLibraries({append=false,refreshLoaded=true}={}){
@@ -1572,7 +1679,7 @@
         if (library.status === 'partial' && Number(detail.counts && detail.counts.open_failure_count)) buttons.push('<button type="button" class="btn btn-secondary" data-channel-action="repair">补扫失败区间</button>');
         if (scan && scan.status === 'failed') buttons.push(`<button type="button" class="btn btn-secondary" data-channel-action="retry" data-job="${Number(scan.id)}">重试</button>`);
       }
-      controls.innerHTML = buttons.join('');
+      setHTML(controls, buttons.join(''));
     }
     function renderChannelKeywordGroup(group){
       const keywords = group.keywords || [];
@@ -1847,6 +1954,7 @@
     function openAggregateForChannel(packageId=null){
       if (!state.channel.selectedLibraryId) return;
       $('#aggregate_package_filters').reset();
+      state.aggregate.applied = null;
       state.aggregate.pendingLibraryId = state.channel.selectedLibraryId;
       state.aggregate.pendingPackageId = packageId;
       $('#app_tab_packages').click();
@@ -1905,8 +2013,10 @@
         cursor = data.next_cursor || null;
       } while (cursor);
       $('#aggregate_filter_libraries').innerHTML = items.map(library =>
-        `<option value="${Number(library.id)}" ${selected.has(Number(library.id))?'selected':''}>${escapeHtml(library.title||'未命名频道')}</option>`
+        `<option value="${Number(library.id)}">${escapeHtml(library.title||'未命名频道')}</option>`
       ).join('');
+      // 用属性设选中，写进 HTML 会变成默认值，"清除"就清不掉了。
+      [...$('#aggregate_filter_libraries').options].forEach(option=>{ option.selected = selected.has(Number(option.value)); });
       state.aggregate.pendingLibraryId = null;
       return items;
     }
@@ -1947,7 +2057,7 @@
       const page = state.aggregate.expandedItems[packageId];
       if (!page) return '';
       const rows = page.items.length ? page.items.map(item=>`<tr>
-        <td class="nums">${Number(item.source_message_id||item.message_id)}</td><td>${escapeHtml(item.media_type||'—')}</td>
+        <td class="nums">${Number(item.source_message_id||item.message_id)}</td><td>${escapeHtml(CHANNEL_MEDIA_TYPE[item.media_type]||item.media_type||'—')}</td>
         <td>${escapeHtml(item.file_name||'—')}</td><td class="nums">${formatChannelBytes(item.file_size,true)}</td>
         <td>${escapeHtml(item.caption||'')}</td></tr>`).join('')
         : '<tr><td colspan="5" class="text-muted">此包暂无媒体明细</td></tr>';
@@ -1970,16 +2080,19 @@
     function renderAggregatePackages(){
       const rows = $('#aggregate_package_rows');
       if (!state.aggregate.items.length){
-        rows.innerHTML = '<tr><td colspan="11" class="text-muted" style="padding:32px;text-align:center">当前筛选没有资源包</td></tr>';
+        setHTML(rows, '<tr><td colspan="11" class="text-muted" style="padding:32px;text-align:center">当前筛选没有资源包</td></tr>');
       } else {
-        rows.innerHTML = state.aggregate.items.map(pkg=>{
+        setHTML(rows, state.aggregate.items.map(pkg=>{
           const id = Number(pkg.id), expanded = Boolean(state.aggregate.expandedItems[id]);
           const spec = packageResult(pkg);
           // 重新上传依赖还在的任务记录；其余动作都是为这个包新建一次下载。
-          const action = spec.action==='upload' ? (pkg.last_download_task_alive ? 'upload' : '')
+          // 任务记录已清理时改为整包重下，本地还在的文件会直接上传。
+          const action = spec.action==='upload'
+            ? (pkg.last_download_task_alive ? 'upload' : pkg.selectable ? 'retry' : '')
             : (spec.action && pkg.selectable ? spec.action : '');
+          const actionLabel = spec.action==='upload' && action==='retry' ? '重新下载' : spec.actionLabel;
           const directDownload = action
-            ? `<button type="button" class="btn btn-secondary aggregate-package-download" data-aggregate-download="${id}" data-aggregate-mode="${action}">${escapeHtml(spec.actionLabel)}</button>`
+            ? `<button type="button" class="btn btn-secondary aggregate-package-download" data-aggregate-download="${id}" data-aggregate-mode="${action}">${escapeHtml(actionLabel)}</button>`
             : '<span class="aggregate-package-download-placeholder" aria-hidden="true">下载</span>';
           const taskId = pkg.last_download_task_id || '';
           const taskLink = taskId && pkg.last_download_task_alive
@@ -1997,39 +2110,84 @@
             <td><div class="aggregate-download-status">${packageResultTag(pkg)}${directDownload}</div></td>
             <td>${taskLink}</td>
           </tr>${renderAggregateItemRows(id)}`;
-        }).join('');
+        }).join(''));
       }
-      const filters = readAggregateFilters();
+      const filters = appliedFilters();
       const scope = filters.library_ids.length ? `${filters.library_ids.length} 个频道` : '全部频道';
       $('#aggregate_package_meta').textContent = `${scope} · 已加载 ${state.aggregate.items.length} 个包`;
       $('#aggregate_package_count').textContent = `已加载 ${state.aggregate.items.length} 个包`;
       $('#aggregate_package_more').hidden = !state.aggregate.nextCursor;
     }
-    async function loadAggregatePackages({append=false}={}){
-      if (state.aggregate.loading || (append && !state.aggregate.nextCursor)) return;
-      state.aggregate.loading = true;
-      try {
-        const params = aggregateQuery(readAggregateFilters());
-        if (append) params.set('cursor',state.aggregate.nextCursor);
-        const data = await channelRequest(`/api/packages?${params}`);
-        const combined = append ? [...state.aggregate.items,...(data.items||[])] : (data.items||[]);
-        state.aggregate.items = [...new Map(combined.map(item=>[Number(item.id),item])).values()];
-        state.aggregate.nextCursor = data.next_cursor || null;
-        if (!append){
-          const present = new Set(state.aggregate.items.map(item=>Number(item.id)));
-          state.aggregate.expandedItems = Object.fromEntries(
-            Object.entries(state.aggregate.expandedItems).filter(([id])=>present.has(Number(id))));
+    // 只有"筛选""清除"、计数标签和跨页跳转会改变已生效的筛选，打字中的内容不算。
+    function applyAggregateFilters(){
+      state.aggregate.applied = readAggregateFilters();
+      state.aggregate.pages = [];
+    }
+    function appliedFilters(){ return state.aggregate.applied || {library_ids:[]}; }
+    // 列表请求排队执行，后发的一定后到。
+    function aggregateRun(job){
+      state.aggregate.pending += 1;
+      state.aggregate.queue = state.aggregate.queue.then(job)
+        .catch(error => showAggregateNotice(error.message,'error'))
+        .finally(() => { state.aggregate.pending -= 1; });
+      return state.aggregate.queue;
+    }
+    const packageKey = item => Number(item.id);
+    async function fetchAggregatePage(pages, index){
+      const cursor = index ? (pages[index] ? pages[index].cursor : pages[index-1].next) : null;
+      const params = aggregateQuery(appliedFilters());
+      if (cursor) params.set('cursor',cursor);
+      const data = await channelRequest(`/api/packages?${params}`);
+      if (!pages[index]) pages[index] = {cursor, items:[], next:null};
+      replacePage(pages, index, data, packageKey);
+    }
+    function showAggregatePages(pages){
+      state.aggregate.pages = pages;
+      state.aggregate.items = pagedItems(pages, packageKey);
+      state.aggregate.nextCursor = pages.length ? pages[pages.length-1].next : null;
+      renderAggregatePackages();
+    }
+    // 重取全部已翻开的页，用在用户操作之后。
+    function loadAggregatePackages(){
+      return aggregateRun(async () => {
+        const count = Math.max(1, state.aggregate.pages.length);
+        const pages = [];
+        for (let i = 0; i < count; i += 1){
+          if (i && !pages[i-1].next) break;
+          await fetchAggregatePage(pages, i);
         }
-        renderAggregatePackages();
-      } catch (error){ showAggregateNotice(error.message,'error'); }
-      finally { state.aggregate.loading = false; }
+        const present = new Set(pagedItems(pages, packageKey).map(packageKey));
+        state.aggregate.expandedItems = Object.fromEntries(
+          Object.entries(state.aggregate.expandedItems).filter(([id])=>present.has(Number(id))));
+        showAggregatePages(pages);
+      });
+    }
+    function loadMoreAggregatePackages(){
+      return aggregateRun(async () => {
+        const pages = state.aggregate.pages;
+        if (!state.aggregate.nextCursor) return;
+        await fetchAggregatePage(pages, pages.length);
+        showAggregatePages(pages);
+      });
+    }
+    // 定时刷新每次只重取一页（轮流），另一个请求在计数和已选之间交替。
+    function tickAggregate(){
+      if (state.aggregate.pending || !state.aggregate.applied) return;
+      const tick = state.aggregate.tick++;
+      return aggregateRun(async () => {
+        const pages = state.aggregate.pages;
+        await Promise.all([
+          fetchAggregatePage(pages, pages.length ? tick % pages.length : 0).then(()=>showAggregatePages(pages)),
+          tick % 2 ? loadAggregateSelection() : loadAggregateCounts(),
+        ]);
+      });
     }
     const AGGREGATE_COUNT_CHIPS = [['','全部'],['never','未下载'],['queued','排队中'],['downloading','下载中'],['completed','已完成'],['needs_action','需要处理']];
     function renderAggregateCounts(){
       const counts = state.aggregate.counts;
       if (!counts) return;
       const byResult = counts.by_result || {};
-      const current = $('#aggregate_filter_download_status').value;
+      const current = appliedFilters().download_result || '';
       const value = key => Number(key==='' ? counts.total : key==='needs_action' ? counts.needs_action : byResult[key])||0;
       $('#aggregate_result_counts').innerHTML = AGGREGATE_COUNT_CHIPS
         .filter(([key])=>!['queued','downloading'].includes(key) || value(key)>0)
@@ -2037,7 +2195,7 @@
     }
     async function loadAggregateCounts(){
       try {
-        const filters = readAggregateFilters();
+        const filters = {...appliedFilters()};
         delete filters.download_result;
         delete filters.package_id;
         const params = aggregateQuery(filters);
@@ -2090,14 +2248,14 @@
         if (mode==='upload'){
           const pkg = state.aggregate.items.find(item=>Number(item.id)===Number(packageId));
           const result = await postJSON(`/api/tasks/${encodeURIComponent(pkg.last_download_task_id)}/retry`);
-          if (result.error) throw new Error(`重新上传没有提交成功：${result.error}`);
+          if (result.error) throw new Error(`重新上传没有提交成功：${errorText(result.error)}`);
           showAggregateNotice(`资源包 #${packageId} 已重新排入上传`);
         } else {
           let result;
           try { result = await submit(mode==='incremental' ? {mode:'incremental'} : {}); }
           catch (error){
             if (error.code!=='redownload_required') throw error;
-            if (!confirm('这个资源包以前成功下载过，确认重新下载？')){ restore(); return; }
+            if (!confirm('这个资源包以前成功下载过，确认重新下载？')) return;
             result = await submit({redownload:true});
           }
           showAggregateNotice(result && result.reason==='no_new_items'
@@ -2106,6 +2264,7 @@
         await refreshAggregate();
       } catch (error){
         showAggregateNotice(error.message,'error');
+      } finally {
         restore();
       }
     }
@@ -2116,12 +2275,19 @@
         if (state.aggregate.pendingLibraryId){
           // 从频道库带着指定频道跳过来时，筛选项要先就位，保持先后顺序。
           await loadAggregateLibraries();
+          applyAggregateFilters();
           await Promise.all([refreshAggregate(),loadAggregateSelection()]);
         } else {
-          const scopeBefore = readAggregateFilters().library_ids.join(',');
-          await Promise.all([loadAggregateLibraries(),refreshAggregate(),loadAggregateSelection()]);
+          if (!state.aggregate.applied) applyAggregateFilters();
+          const [libraries] = await Promise.all([loadAggregateLibraries(),refreshAggregate(),loadAggregateSelection()]);
           // 已选频道在别处被删掉时筛选范围会变，按新范围重取一次。
-          if (readAggregateFilters().library_ids.join(',') !== scopeBefore) await refreshAggregate();
+          const existing = new Set(libraries.map(library=>Number(library.id)));
+          const applied = appliedFilters().library_ids;
+          if (applied.some(id=>!existing.has(id))){
+            state.aggregate.applied.library_ids = applied.filter(id=>existing.has(id));
+            state.aggregate.pages = [];
+            await refreshAggregate();
+          }
         }
         const pendingPackageId = Number(state.aggregate.pendingPackageId)||null;
         state.aggregate.pendingPackageId = null;
@@ -2131,9 +2297,9 @@
         }
       } catch (error){ showAggregateNotice(error.message,'error'); }
     }
-    $('#aggregate_package_filters').addEventListener('submit',e=>{ e.preventDefault(); refreshAggregate(); });
+    $('#aggregate_package_filters').addEventListener('submit',e=>{ e.preventDefault(); applyAggregateFilters(); refreshAggregate(); });
     $('#aggregate_filter_clear').addEventListener('click',()=>{
-      $('#aggregate_package_filters').reset(); showAggregateNotice(''); refreshAggregate();
+      $('#aggregate_package_filters').reset(); showAggregateNotice(''); applyAggregateFilters(); refreshAggregate();
     });
     $('#aggregate_result_counts').addEventListener('click',e=>{
       const chip = e.target.closest('[data-aggregate-result]');
@@ -2141,12 +2307,19 @@
       $('#aggregate_filter_download_status').value = chip.dataset.aggregateResult;
       $('#aggregate_filter_package_id').value = '';
       showAggregateNotice('');
+      const applied = {...appliedFilters()};
+      delete applied.package_id;
+      delete applied.download_result;
+      if (chip.dataset.aggregateResult) applied.download_result = chip.dataset.aggregateResult;
+      state.aggregate.applied = applied;
+      state.aggregate.pages = [];
       refreshAggregate();
     });
 
     // ── 资源包 / 任务 / 频道 互跳 ──
     function openAggregatePackage(packageId){
       $('#aggregate_package_filters').reset();
+      state.aggregate.applied = null;
       $('#aggregate_filter_package_id').value = String(packageId);
       state.aggregate.pendingLibraryId = null;
       state.aggregate.pendingPackageId = Number(packageId);
@@ -2167,6 +2340,7 @@
     function openAggregateForResult(result){
       if (!state.channel.selectedLibraryId) return;
       $('#aggregate_package_filters').reset();
+      state.aggregate.applied = null;
       $('#aggregate_filter_download_status').value = result;
       state.aggregate.pendingLibraryId = state.channel.selectedLibraryId;
       state.aggregate.pendingPackageId = null;
@@ -2182,7 +2356,7 @@
       const result = e.target.closest('[data-open-result]');
       if (result) openAggregateForResult(result.dataset.openResult);
     });
-    $('#aggregate_package_more').addEventListener('click',()=>loadAggregatePackages({append:true}));
+    $('#aggregate_package_more').addEventListener('click',loadMoreAggregatePackages);
     $('#aggregate_package_rows').addEventListener('click',e=>{
       const expand = e.target.closest('[data-aggregate-expand]');
       if (expand) toggleAggregateItems(Number(expand.dataset.aggregateExpand));
@@ -2206,7 +2380,7 @@
     $('#aggregate_select_filtered').addEventListener('click',async()=>{
       if (!confirm('选择全部筛选结果中的稳定资源包？')) return;
       try {
-        const result = await channelApiWrite('POST','/api/packages/selection/select-filtered',readAggregateFilters());
+        const result = await channelApiWrite('POST','/api/packages/selection/select-filtered',appliedFilters());
         showAggregateNotice(`已选择 ${Number(result.selected_count)||0} 个包，跳过 ${Number(result.skipped_count)||0} 个不稳定包`);
         await Promise.all([loadAggregatePackages(),loadAggregateSelection()]);
       } catch (error){ showAggregateNotice(error.message,'error'); }
@@ -2218,7 +2392,7 @@
       } catch (error){ showAggregateNotice(error.message,'error'); }
     });
     $('#aggregate_cleanup_invalid').addEventListener('click',async()=>{
-      const filters = readAggregateFilters();
+      const filters = appliedFilters();
       const scope = filters.library_ids.length ? `${filters.library_ids.length} 个已选频道` : '全部频道';
       if (!confirm(`清理${scope}中已确认失效的资源包？正在下载或排队中的包会保留。`)) return;
       try {
@@ -2267,12 +2441,12 @@
     }
     function renderKeywordGroups(){
       $('#keyword_group_empty').hidden = state.keywordMonitor.groups.length>0;
-      $('#keyword_group_rows').innerHTML = state.keywordMonitor.groups.map(group=>`
+      setHTML($('#keyword_group_rows'), state.keywordMonitor.groups.map(group=>`
         <button type="button" class="channel-library-row" data-keyword-group="${Number(group.id)}" aria-current="${Number(group.id)===state.keywordMonitor.selectedGroupId?'true':'false'}">
           <span class="channel-library-row-title">${escapeHtml(group.name)}</span>
           <span class="channel-library-row-meta"><span>${group.enabled?'已启用':'已停用'}</span><span class="nums">${Number(group.history_count)||0} 次命中</span></span>
           <span class="channel-library-row-meta"><span>${Number(group.match_keywords.length)||0} 个命中词</span><span>${formatChannelTime(group.last_triggered_at)}</span></span>
-        </button>`).join('');
+        </button>`).join(''));
     }
     function fillKeywordGroup(group){
       $('#keyword_group_id').value = group ? Number(group.id) : '';
@@ -2282,22 +2456,58 @@
       $('#keyword_blacklist').value = group ? group.blacklist_keywords.join('\n') : '';
       setKeywordEnabled(group ? Boolean(group.enabled) : true);
       $('#keyword_group_delete').hidden = !group;
-      $('#keyword_group_notice').textContent = '';
+      // 定时刷新回填同一个组时保留提示。
+      if (state.keywordMonitor.filledGroupId !== (group ? Number(group.id) : null)){
+        state.keywordMonitor.filledGroupId = group ? Number(group.id) : null;
+        $('#keyword_group_notice').textContent = '';
+      }
       state.keywordMonitor.draft = null;
       state.keywordMonitor.draftDirty = false;
     }
-    async function loadKeywordHistory({append=false}={}){
-      const groupId = state.keywordMonitor.selectedGroupId;
-      if (!groupId){ state.keywordMonitor.history=[]; state.keywordMonitor.historyNextCursor=null; state.keywordMonitor.summary=null; renderKeywordHistory(); return; }
+    const historyKey = item => item.id ?? `${item.task_id}:${item.package_id}`;
+    async function fetchKeywordPage(groupId, pages, index){
+      const cursor = index ? (pages[index] ? pages[index].cursor : pages[index-1].next) : null;
       const params = new URLSearchParams({page_size:'50'});
-      if (append&&state.keywordMonitor.historyNextCursor) params.set('cursor',state.keywordMonitor.historyNextCursor);
+      if (cursor) params.set('cursor',cursor);
+      const data = await channelRequest(`/api/keyword-monitor-groups/${groupId}/history?${params}`);
+      if (!pages[index]) pages[index] = {cursor, items:[], next:null};
+      replacePage(pages, index, data, historyKey);
+      state.keywordMonitor.summary = data.summary||null;
+    }
+    // append 翻下一页；index 只刷新那一页；都不传时重取全部已翻开的页。
+    async function loadKeywordHistory({append=false,index=null}={}){
+      const groupId = state.keywordMonitor.selectedGroupId;
+      if (!groupId){ state.keywordMonitor.pages=[]; state.keywordMonitor.history=[]; state.keywordMonitor.historyNextCursor=null; state.keywordMonitor.summary=null; renderKeywordHistory(); return; }
+      const pages = state.keywordMonitor.pages;
       try {
-        const data = await channelRequest(`/api/keyword-monitor-groups/${groupId}/history?${params}`);
-        state.keywordMonitor.history = append ? [...state.keywordMonitor.history,...(data.items||[])] : (data.items||[]);
-        state.keywordMonitor.historyNextCursor = data.next_cursor||null;
-        state.keywordMonitor.summary = data.summary||null;
+        if (append){
+          if (!state.keywordMonitor.historyNextCursor) return;
+          await fetchKeywordPage(groupId, pages, pages.length);
+        } else if (index !== null && pages[index]) await fetchKeywordPage(groupId, pages, index);
+        else {
+          const count = Math.max(1, pages.length);
+          for (let i = 0; i < count; i += 1){
+            if (i && !pages[i-1].next) break;
+            await fetchKeywordPage(groupId, pages, i);
+          }
+        }
+        // 期间换了监控组，旧结果丢掉。
+        if (groupId !== state.keywordMonitor.selectedGroupId || pages !== state.keywordMonitor.pages) return;
+        state.keywordMonitor.history = pagedItems(pages, historyKey);
+        state.keywordMonitor.historyNextCursor = pages.length ? pages[pages.length-1].next : null;
         renderKeywordHistory();
       } catch (error){ $('#keyword_group_notice').textContent=error.message; }
+    }
+    async function pollKeywordMonitor(){
+      if (state.keywordMonitor.polling) return;
+      state.keywordMonitor.polling = true;
+      try {
+        await loadKeywordGroups({selectFirst:false});
+        const pages = state.keywordMonitor.pages;
+        if (state.keywordMonitor.selectedGroupId)
+          await loadKeywordHistory({index: pages.length ? state.keywordMonitor.tick++ % pages.length : null});
+      } catch (error){ $('#keyword_group_notice').textContent=error.message; }
+      finally { state.keywordMonitor.polling = false; }
     }
     function renderKeywordProgress(){
       const summary = state.keywordMonitor.summary;
@@ -2324,7 +2534,7 @@
       $('#keyword_history_count').textContent = `${summary?Number(summary.total_count)||0:history.length} 条`;
       $('#keyword_history_more').hidden = !state.keywordMonitor.historyNextCursor;
       renderKeywordProgress();
-      $('#keyword_history_rows').innerHTML = history.length ? history.map(item=>{
+      setHTML($('#keyword_history_rows'), history.length ? history.map(item=>{
         const status = (item.progress&&item.progress.status)||item.batch_status||item.package_download_status;
         const processed = item.progress ? (Number(item.progress.success_count)||0)+(Number(item.progress.failed_count)||0)+(Number(item.progress.skipped_count)||0) : 0;
         const queue = status==='queued'&&Number(item.queue_position)>0 ? `<br><span class="text-muted nums">全局队列 #${Number(item.queue_position)}</span>` : '';
@@ -2338,13 +2548,13 @@
         <td class="nums" title="${escapeHtml(item.task_id)}">${item.progress
           ? `<button type="button" class="link-button nums" data-open-task="${escapeHtml(item.task_id)}" data-package="${Number(item.package_id)}">${escapeHtml(shortId(item.task_id))}</button>`
           : escapeHtml(shortId(item.task_id))}</td>
-      </tr>`; }).join('') : '<tr><td colspan="6" class="text-muted" style="padding:32px;text-align:center">暂无监控历史</td></tr>';
+      </tr>`; }).join('') : '<tr><td colspan="6" class="text-muted" style="padding:32px;text-align:center">暂无监控历史</td></tr>');
     }
     async function selectKeywordGroup(groupId){
       const group = state.keywordMonitor.groups.find(item=>Number(item.id)===Number(groupId));
       if (!group) return;
       state.keywordMonitor.selectedGroupId=Number(group.id);
-      state.keywordMonitor.history=[]; state.keywordMonitor.historyNextCursor=null; state.keywordMonitor.summary=null;
+      state.keywordMonitor.pages=[]; state.keywordMonitor.history=[]; state.keywordMonitor.historyNextCursor=null; state.keywordMonitor.summary=null;
       renderKeywordGroups(); fillKeywordGroup(group); await loadKeywordHistory();
     }
     async function loadKeywordGroups({selectFirst=true}={}){
@@ -2368,7 +2578,7 @@
       const row=e.target.closest('[data-keyword-group]'); if (row) selectKeywordGroup(Number(row.dataset.keywordGroup));
     });
     $('#keyword_group_new').addEventListener('click',()=>{
-      state.keywordMonitor.selectedGroupId=null; state.keywordMonitor.history=[]; state.keywordMonitor.historyNextCursor=null; state.keywordMonitor.summary=null;
+      state.keywordMonitor.selectedGroupId=null; state.keywordMonitor.pages=[]; state.keywordMonitor.history=[]; state.keywordMonitor.historyNextCursor=null; state.keywordMonitor.summary=null;
       renderKeywordGroups(); fillKeywordGroup(null); state.keywordMonitor.draftDirty=true;
       renderKeywordHistory(); $('#keyword_group_name').focus();
     });
@@ -2383,7 +2593,9 @@
       };
       try {
         const result = await channelApiWrite(groupId?'PUT':'POST',groupId?`/api/keyword-monitor-groups/${groupId}`:'/api/keyword-monitor-groups',payload);
+        if (Number(result.group.id) !== state.keywordMonitor.selectedGroupId) state.keywordMonitor.pages=[];
         state.keywordMonitor.selectedGroupId=Number(result.group.id);
+        state.keywordMonitor.filledGroupId=Number(result.group.id);
         state.keywordMonitor.draftDirty=false; state.keywordMonitor.draft=null;
         await loadKeywordGroups({selectFirst:false}); await loadKeywordHistory();
         $('#keyword_group_notice').textContent='已保存';
@@ -2394,7 +2606,7 @@
       if (!confirm('删除当前关键词监控组及其监控历史？')) return;
       try {
         await channelApiWrite('DELETE',`/api/keyword-monitor-groups/${groupId}`);
-        state.keywordMonitor.selectedGroupId=null; await loadKeywordGroups();
+        state.keywordMonitor.selectedGroupId=null; state.keywordMonitor.pages=[]; await loadKeywordGroups();
       } catch (error){ $('#keyword_group_notice').textContent=error.message; }
     });
     $('#keyword_history_more').addEventListener('click',()=>loadKeywordHistory({append:true}));
@@ -2419,6 +2631,7 @@
       const button = e.target.closest('button[data-resource-delivery-action]');
       if (!button) return;
       const action = button.dataset.resourceDeliveryAction;
+      if (action === 'cancel' && !confirm('取消排队？这个发布请求不能恢复。')) return;
       button.disabled = true;
       try {
         await channelApiWrite('POST', `/api/resource-deliveries/${button.dataset.id}/${action}`);
@@ -2440,28 +2653,42 @@
     });
 
     // ── files (T7): 下载中 / 上传中 / 已完成 three stacked tables ──
+    function fileRows(rows, columns, empty, render){
+      return rows.length ? rows.map(render).join('')
+        : `<tr class="task-empty-row"><td colspan="${columns}">${empty}</td></tr>`;
+    }
+    function progressBar(value){
+      return `<div style="display:flex;align-items:center;gap:8px"><div class="track" style="width:120px"><i style="width:${value}%"></i></div><span class="nums text-muted" style="font-size:11px">${value}%</span></div>`;
+    }
     async function pollFiles(){
-      // 这里只用总下载速度，取轻量的速度接口，不拉整份任务列表。
-      const [dl, ul, done, dash] = await Promise.all([
-        getJSON('/get_download_list?already_down=false'),
-        getJSON('/get_upload_list'),
-        getJSON('/get_download_list?already_down=true'),
-        getJSON('/get_download_status'),
-      ]);
-      $('#nav_total_speed').textContent = '⬇ ' + dash.download_speed;
-      $('#dl_total_speed').textContent = dash.download_speed;
-      $('#foot_speed').textContent = '⬇ ' + dash.download_speed;
-      $('#dl_count').textContent = dl.length;
-      $('#ul_count').textContent = ul.length;
-      $('#done_count').textContent = done.length;
-      $('#dl_rows').innerHTML = dl.map(r=>`<tr><td style="padding-left:16px">${escapeHtml(r.chat)}</td><td class="nums">${escapeHtml(r.id)}</td><td>${escapeHtml(r.filename)}</td>
-        <td class="nums">${escapeHtml(r.total_size)}</td><td><div style="display:flex;align-items:center;gap:8px"><div class="track" style="width:120px"><i style="width:${r.download_progress}%"></i></div><span class="nums text-muted" style="font-size:11px">${r.download_progress}%</span></div></td>
-        <td class="nums text-muted" style="padding-right:16px">${escapeHtml(r.download_speed)}</td></tr>`).join('');
-      $('#ul_rows').innerHTML = ul.map(r=>`<tr><td style="padding-left:16px">${escapeHtml(r.chat)}</td><td class="nums">${escapeHtml(r.id)}</td><td>${escapeHtml(r.filename)}</td>
-        <td class="nums">${escapeHtml(r.total_size)}</td><td><div style="display:flex;align-items:center;gap:8px"><div class="track" style="width:120px"><i style="width:${r.upload_progress}%"></i></div><span class="nums text-muted" style="font-size:11px">${r.upload_progress}%</span></div></td>
-        <td class="nums text-muted" style="padding-right:16px">${escapeHtml(r.upload_speed)}</td></tr>`).join('');
-      $('#done_rows').innerHTML = done.map(r=>`<tr><td style="padding-left:16px">${escapeHtml(r.chat)}</td><td class="nums">${escapeHtml(r.id)}</td><td>${escapeHtml(r.filename)}</td>
-        <td class="nums">${escapeHtml(r.total_size)}</td><td class="text-muted" style="padding-right:16px;font-family:ui-monospace,Menlo,monospace;font-size:12px">${escapeHtml(r.save_path)}</td></tr>`).join('');
+      if (state.filesPolling) return;
+      state.filesPolling = true;
+      try {
+        // 这里只用总下载速度，取轻量的速度接口，不拉整份任务列表。
+        const [dl, ul, done, dash] = await Promise.all([
+          getJSON('/get_download_list?already_down=false'),
+          getJSON('/get_upload_list'),
+          getJSON('/get_download_list?already_down=true'),
+          getJSON('/get_download_status'),
+        ]);
+        $('#nav_total_speed').textContent = '⬇ ' + dash.download_speed;
+        $('#dl_total_speed').textContent = dash.download_speed;
+        $('#foot_speed').textContent = '⬇ ' + dash.download_speed;
+        $('#dl_count').textContent = dl.length;
+        $('#ul_count').textContent = ul.length;
+        $('#done_count').textContent = done.length;
+        const cells = r => `<td style="padding-left:16px">${escapeHtml(r.chat)}</td><td class="nums">${escapeHtml(r.id)}</td><td>${escapeHtml(r.filename)}</td>
+          <td class="nums">${escapeHtml(r.total_size)}</td>`;
+        setHTML($('#dl_rows'), fileRows(dl, 6, '没有下载中的文件', r=>`<tr>${cells(r)}<td>${progressBar(r.download_progress)}</td>
+          <td class="nums text-muted" style="padding-right:16px">${escapeHtml(r.download_speed)}</td></tr>`));
+        setHTML($('#ul_rows'), fileRows(ul, 6, '没有上传中的文件', r=>`<tr>${cells(r)}<td>${progressBar(r.upload_progress)}</td>
+          <td class="nums text-muted" style="padding-right:16px">${escapeHtml(r.upload_speed)}</td></tr>`));
+        setHTML($('#done_rows'), fileRows(done, 5, '没有已完成的文件', r=>`<tr>${cells(r)}<td class="text-muted" style="padding-right:16px;font-family:ui-monospace,Menlo,monospace;font-size:12px">${escapeHtml(r.save_path)}</td></tr>`));
+      } catch (_) {
+        // 保留上一次的画面，下一秒再试。
+      } finally {
+        state.filesPolling = false;
+      }
     }
     $('#clear_done_btn').addEventListener('click', async () => { await postJSON('/clear_download_list'); pollFiles(); });
     // ── config (T8): chip multi-select + switch toggle helpers, load/save /api/settings ──
@@ -2485,6 +2712,16 @@
       save_path:'保存路径', max_download_task:'下载 Worker 数', max_concurrent_transmissions:'Telegram 并发数',
       start_timeout:'启动超时', 'upload_drive.upload_adapter':'上传适配器',
       'web.enable_web':'Web 开关', 'web.web_host':'Web 地址', 'web.web_port':'Web 端口',
+    };
+    const SETTINGS_FIELD_LABELS = {
+      save_path:'保存路径', date_format:'日期格式', start_timeout:'启动超时',
+      max_download_task:'工作线程', max_concurrent_transmissions:'TG 传输通道',
+      media_types:'下载类型', file_path_prefix:'目录组成', file_name_prefix:'文件名组成',
+      file_name_prefix_split:'分隔符', 'file_formats.audio':'音频格式',
+      'file_formats.document':'文档格式', 'file_formats.video':'视频格式', file_formats:'文件格式',
+      'web.web_host':'主机', 'web.web_port':'端口', web:'Web 服务',
+      'upload_drive.upload_adapter':'适配器', 'upload_drive.remote_dir':'远程目录',
+      'upload_drive.rclone_path':'rclone 路径', upload_drive:'上传', chats:'会话',
     };
     function renderSettingsRestartState(settings){
       const pending = settings.restart_fields || [];
@@ -2537,10 +2774,21 @@
           rclone_path:$('#rclone_path').value, remote_dir:$('#remote_dir').value,
           before_upload_file_zip:swOn('#sw_before_upload_file_zip'), after_upload_file_delete:swOn('#sw_after_upload_file_delete')},
       };
-      const r = await mutationFetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-      const res = await r.json();
-      if (res.ok) renderSettingsRestartState(res);
-      else $('#config_status').textContent = res.error||'保存失败';
+      const button = $('#save_config_btn'), status = $('#config_status');
+      button.disabled = true;
+      status.textContent = '正在保存';
+      try {
+        const r = await mutationFetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+        const res = await r.json();
+        if (res.ok) renderSettingsRestartState(res);
+        else status.textContent = res.field
+          ? `保存失败：「${SETTINGS_FIELD_LABELS[res.field]||res.field}」填写有误`
+          : `保存失败：${errorText(res.error)||'请重试'}`;
+      } catch (_) {
+        status.textContent = '保存失败，请重试';
+      } finally {
+        button.disabled = false;
+      }
     }
     $('#save_config_btn').addEventListener('click', saveConfig);
     function setStateChip(dstate){
@@ -2557,15 +2805,12 @@
       else if (tab==='publishing'){ pollResourceDeliveries(); state.timers.publishing = setInterval(pollResourceDeliveries, 1000); }
       else if (tab==='packages'){
         activateAggregatePackages();
-        state.timers.packages = setInterval(()=>Promise.all([loadAggregatePackages(),loadAggregateSelection()]),5000);
+        state.timers.packages = setInterval(tickAggregate,5000);
       }
       else if (tab==='channel-library'){ activateChannelLibrary(); state.timers.channelLibrary = setInterval(pollChannelLibraries, 3000); }  // scans advance at 4-6s/batch; a per-library overview fan-out every 1s wastes the single vCPU
       else if (tab==='keyword-monitor'){
         activateKeywordMonitor();
-        state.timers.keywordMonitor = setInterval(async()=>{
-          await loadKeywordGroups({selectFirst:false});
-          if (state.keywordMonitor.selectedGroupId) await loadKeywordHistory();
-        },5000);
+        state.timers.keywordMonitor = setInterval(pollKeywordMonitor,5000);
       }
       else if (tab==='config'){ loadConfig(); }  // T8
     }
@@ -2585,7 +2830,7 @@
     }));
     $('.app-tab-list').addEventListener('keydown', e => {
       if (!['ArrowLeft','ArrowRight'].includes(e.key)) return;
-      const tabs = [...document.querySelectorAll('.app-tab-list [role="tab"]')];
+      const tabs = [...document.querySelectorAll('.app-tab-list [role="tab"]:not([hidden])')];
       const current = e.target.closest('[role="tab"]');
       const index = tabs.indexOf(current);
       if (index < 0) return;
@@ -2603,13 +2848,25 @@
       $('#web_task_count_field').style.display = isPrescan ? '' : 'none';
     }));
     async function submitTask(){
-      const link = $('#web_task_link').value.trim();
+      const input = $('#web_task_link'), button = $('#submit_task_btn'), status = $('#task_submit_status');
+      const link = input.value.trim();
+      if (button.disabled) return;
+      if (!link){ status.textContent = '请输入链接'; return; }
       const mode = document.querySelector('input[name="web_task_mode"]:checked').value;
       const body = mode==='prescan' ? {link, mode:'prescan', max_messages:Number($('#web_task_count').value)||2000} : {link};
-      const r = await mutationFetch('/api/tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-      const res = await r.json();
-      $('#task_submit_status').textContent = res.error ? res.error : '已提交';
-      if (res.task_id){ state.selectedTaskId = res.task_id; state.selectedTaskType = res.task_type||null; }
+      button.disabled = true;
+      status.textContent = '提交中';
+      try {
+        const r = await mutationFetch('/api/tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+        const res = await r.json();
+        status.textContent = res.error ? errorText(res.error) : '已提交';
+        if (!res.error) input.value = '';
+        if (res.task_id){ state.selectedTaskId = res.task_id; state.selectedTaskType = res.task_type||null; }
+      } catch (_) {
+        status.textContent = '提交失败，请重试';
+      } finally {
+        button.disabled = false;
+      }
       pollTasks();
     }
     // task filter buttons
@@ -2643,12 +2900,19 @@
         :act==='cancel'?`/api/tasks/${id}/cancel`
         :act==='retry'?`/api/tasks/${id}/retry`
         :`/api/tasks/${id}/clear`;
+      if (act==='cancel'){
+        const task = state.lastTasksById[id];
+        // 还没开始的单链接预览丢了重新提交即可，不用确认。
+        const previewOnly = task && task.task_type !== 'prescan'
+          && (task.needs_confirmation || task.status === 'waiting_confirmation');
+        if (!previewOnly && !confirm('取消这个任务？已有的扫描或下载进度会丢失。')) return;
+      }
       const label = button.textContent;
       button.disabled = true;
       button.textContent = '处理中…';
       try {
         const result = await postJSON(url);
-        if (result.error) alert(result.error);
+        if (result.error) alert(errorText(result.error));
       } catch (_) {
         alert('操作失败，请稍后重试');
       } finally {

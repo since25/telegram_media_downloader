@@ -7,20 +7,18 @@
   <link href="static/css/index.css" rel="stylesheet">
 </head>
 <body style="min-height:100vh;display:grid;place-items:center">
-  <div class="card blueprint" style="flex-direction:row;width:820px;padding:0;gap:0;align-items:stretch">
+  <div class="card blueprint login-card">
     <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
-    <div style="width:320px;background:var(--color-accent-900);color:var(--color-bg);padding:34px 30px;display:flex;flex-direction:column;justify-content:space-between;gap:20px">
+    <div class="login-brand">
       <div style="display:flex;align-items:center;gap:11px;font-family:var(--font-heading);font-weight:600;font-size:20px">
         <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
         TG 媒体下载器
       </div>
       <div>
         <div style="font-family:var(--font-heading);font-weight:600;font-size:27px;line-height:1.12">私有部署<br>下载控制台</div>
-        <p style="font-size:13px;opacity:.72;margin:12px 0 0;max-width:30ch">任务队列、预扫描批量下载与上传，全部在你自己的机器上运行。</p>
       </div>
-      <div style="font-size:11px;opacity:.6;letter-spacing:.04em" class="nums">v2.2.0 · localhost:5000</div>
     </div>
-    <div style="flex:1;padding:38px 40px;display:flex;flex-direction:column;justify-content:center;gap:16px">
+    <div class="login-form">
       <div>
         <div class="card-kicker">欢迎回来</div>
         <div style="font-family:var(--font-heading);font-weight:600;font-size:24px;margin-top:2px">登录</div>
@@ -36,7 +34,6 @@
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
         <span id="login_error_text">密码错误</span>
       </div>
-      <p class="text-muted" style="font-size:12px;margin:2px 0 0">密码由服务端验证</p>
     </div>
   </div>
 
@@ -65,6 +62,15 @@
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: 'password=' + encodeURIComponent(pValue)
         });
+        if (res.status === 429) {
+          const seconds = Number(res.headers.get('Retry-After')) || 0;
+          showError(seconds ? `尝试次数过多，${seconds} 秒后再试` : '尝试次数过多，请稍后再试');
+          return;
+        }
+        if (!res.ok) {
+          showError('登录请求失败，请重试');
+          return;
+        }
         const { code } = await res.json();
         if (code === '1') {
           window.location.href = window.location.origin + '/';
