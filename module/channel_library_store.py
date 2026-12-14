@@ -125,6 +125,7 @@ DOWNLOAD_ERROR_CODES = frozenset(
         "unknown_package_size",
         "package_exceeds_disk_capacity",
         "channel_unavailable",
+        "batch_stalled",
     }
 )
 # 监控批次的自动重试计划记在 channel_package_auto_download_triggers 里：

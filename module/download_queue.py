@@ -222,13 +222,31 @@ async def run_worker(
                 if naming_snapshot is not None
                 else {}
             )
-            await download_task(
-                real_client,
-                message,
-                node,
-                telegram_permit=download_intent,
-                **extra_kwargs,
+            file_task = asyncio.ensure_future(
+                download_task(
+                    real_client,
+                    message,
+                    node,
+                    telegram_permit=download_intent,
+                    **extra_kwargs,
+                )
             )
+            # 单独成任务并挂在 node 上：停掉卡死批次时只中止这个文件，不连累 worker
+            if getattr(node, "file_tasks", None) is None:
+                node.file_tasks = set()
+            node.file_tasks.add(file_task)
+            try:
+                await asyncio.wait({file_task})
+            except asyncio.CancelledError:
+                file_task.cancel()
+                await asyncio.gather(file_task, return_exceptions=True)
+                raise
+            finally:
+                node.file_tasks.discard(file_task)
+            if file_task.cancelled():
+                logger.warning(f"worker: 下载任务已中止 - message_id={msg_id}, task_id={task_id}")
+                continue
+            file_task.result()
             logger.info(f"worker: 完成下载任务 - message_id={msg_id}, task_id={task_id}")
         except asyncio.CancelledError:
             logger.info("worker: cancelled, exiting")

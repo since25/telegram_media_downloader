@@ -62,6 +62,12 @@ class TransferProgressTracker:
     def flood_given_up(self, key: TransferKey) -> bool:
         return key in self._flood_given_up
 
+    def downloaded_total(self, task_id: str) -> int:
+        """一个任务正在下载的字节数之和，用来判断它还在不在推进。"""
+        return sum(
+            size for key, size in self._downloaded_size.items() if key[0] == task_id
+        )
+
     def downloaded_size(self, key: TransferKey) -> int:
         return self._downloaded_size.get(key, 0)
 

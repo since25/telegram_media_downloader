@@ -128,6 +128,8 @@ TELEGRAM_GET_MESSAGES_LIMIT = 200
 COMMENT_RECENT_SEC = 7 * 86400
 COMMENT_STALE_RECHECK_SEC = 7 * 86400
 COMMENT_STALE_LIMIT = 50
+# 批次长时间没有任何推进而被停掉时记的错误码；不在自动重试名单里
+BATCH_STALLED = "batch_stalled"
 # 讨论组能否访问一天查一次就够，一天扫多次时不跟着重复查（留 4 小时余量）
 SOURCE_ACCESS_INTERVAL_SEC = 20 * 3600
 # Pyrogram 遇到限流会在请求里自己等，不抛错也不留日志；只能靠耗时看出来
@@ -184,8 +186,8 @@ class _PublicationDeferred(_ScanPostponed):
     """要改的资源包正在下载，暂时不能发布。"""
 
 
-class _BatchTimeout(Exception):
-    """Internal marker for a batch that exceeded its execution deadline."""
+class _BatchStalled(Exception):
+    """Internal marker for a batch stopped after making no progress."""
 
 
 class ChannelLibraryService:
@@ -240,6 +242,9 @@ class ChannelLibraryService:
         self._running_download_batch_ids: set[int] = set()
         self._download_batch_tasks: dict[int, asyncio.Task[Any]] = {}
         self._download_batch_slots: Optional[asyncio.Semaphore] = None
+        # 正在收尾的卡死批次、正在等磁盘额度的批次
+        self._stalled_batch_ids: set[int] = set()
+        self._disk_waiting_batch_ids: set[int] = set()
         self._auto_retried_batch_ids: set[int] = set()
         self.monitor_retry_delays_sec = MONITOR_RETRY_DELAYS_SEC
         self._monitor_retry_tasks: dict[int, asyncio.Task[Any]] = {}
@@ -996,18 +1001,170 @@ class ChannelLibraryService:
             self._download_batch_slots = slots
         try:
             async with slots:
-                return await asyncio.wait_for(
-                    self.run_download_batch(batch_id),
-                    timeout=self.batch_timeout_sec,
-                )
-        except asyncio.TimeoutError as error:
-            self._requeue_interrupted_download_batch(batch_id)
+                return await self._run_download_batch_watched(batch_id)
+        except _BatchStalled:
             LOGGER.error(
-                "Channel download batch %s exceeded %.0fs and was requeued",
+                "Channel download batch %s made no progress for %.0fs and was "
+                "stopped; retry it manually",
                 batch_id,
                 self.batch_timeout_sec,
             )
-            raise _BatchTimeout(batch_id) from error
+            raise
+
+    async def _run_download_batch_watched(self, batch_id: int) -> list[Any]:
+        """运行一批；连续 batch_timeout_sec 没有任何推进才停掉，总时长不限。"""
+
+        run = asyncio.ensure_future(self.run_download_batch(batch_id))
+        try:
+            loop = asyncio.get_running_loop()
+            header = None
+            activity: Optional[tuple] = None
+            since = loop.time()
+            while True:
+                done, _ = await asyncio.wait(
+                    {run}, timeout=min(self.batch_timeout_sec / 10, 30.0)
+                )
+                if done:
+                    return run.result()
+                header = header or self.store.get_download_batch_header(batch_id)
+                if header is None:
+                    continue
+                current, waiting = self._batch_activity(batch_id, header["task_id"])
+                if waiting or current != activity:
+                    activity, since = current, loop.time()
+                elif loop.time() - since >= self.batch_timeout_sec:
+                    break
+            await self._stop_stalled_batch(batch_id, header["task_id"], run)
+            raise _BatchStalled(batch_id)
+        finally:
+            if not run.done():
+                run.cancel()
+                await asyncio.gather(run, return_exceptions=True)
+
+    def _batch_activity(self, batch_id: int, task_id: str) -> tuple[tuple, bool]:
+        """返回（进度指纹，是否只是在排队或暂停）。指纹一变就说明还在推进。"""
+
+        from module.download_stat import (
+            DownloadState,
+            download_progress_tracker,
+            get_active_task_nodes,
+            get_download_state,
+        )
+
+        # 等磁盘额度：只要还有别的批次没在等磁盘，就由它腾空间，它卡死也由它自己承担
+        waiting = batch_id in self._disk_waiting_batch_ids and bool(
+            self._running_download_batch_ids - self._disk_waiting_batch_ids
+        )
+        node = get_active_task_nodes().get(task_id)
+        if node is None:
+            return (), waiting
+        queued = getattr(node, "queued_file_count", 0)
+        # 文件都还排在别的任务后面，或用户按了暂停
+        waiting = (
+            waiting
+            or bool(queued and not getattr(node, "worker_file_count", 0))
+            or get_download_state() == DownloadState.StopDownload
+        )
+        return (
+            node.replay_message,
+            node.success_download_task,
+            node.failed_download_task,
+            node.skip_download_task,
+            node.upload_success_count,
+            node.total_task,
+            download_progress_tracker.downloaded_total(task_id),
+            tuple(
+                sorted(
+                    (message_id, stat.transferred)
+                    for message_id, stat in node.cloud_drive_upload_stat_dict.items()
+                )
+            ),
+        ), waiting
+
+    async def _stop_stalled_batch(
+        self, batch_id: int, task_id: str, run: asyncio.Future
+    ) -> None:
+        """停掉卡死批次和它手上的文件，让下载 worker 和并发名额空出来。"""
+
+        from module.download_stat import get_active_task_nodes
+
+        node = get_active_task_nodes().get(task_id)
+        file_tasks = set(getattr(node, "file_tasks", ()))
+        # 用户已经点了取消、只是收尾卡住时，仍按取消记
+        if node is None or not node.is_stop_transmission:
+            self._stalled_batch_ids.add(batch_id)
+        if node is not None:
+            node.stop_transmission()
+        for file_task in file_tasks:
+            file_task.cancel()
+        run.cancel()
+        _, pending = await asyncio.wait(file_tasks | {run}, timeout=60)
+        if pending:
+            LOGGER.error(
+                "Stalled download batch %s still has %s unfinished tasks",
+                batch_id,
+                len(pending),
+            )
+
+    def _fail_stalled_download_batch(self, batch_id: int) -> None:
+        """卡死批次记为可手动重试的失败；已下好的本地文件留着供重试直接上传。"""
+
+        header = self.store.get_download_batch_header(batch_id)
+        if header is None:
+            return
+        task_id = header["task_id"]
+        drive_config = getattr(self.app, "cloud_drive_config", None)
+        done_statuses = {FileStatus.UPLOADED, FileStatus.SKIPPED}
+        if getattr(drive_config, "enable_upload_file", False) is not True:
+            done_statuses.add(FileStatus.DOWNLOADED)
+        failed = False
+        for summary in self.store.list_download_batch_package_summaries(batch_id):
+            if summary["status"] not in {"queued", "downloading"}:
+                continue
+            package_id = int(summary["package_id"])
+            message_ids = [
+                int(item.get("source_message_id") or item["message_id"])
+                for item in self.store.get_download_batch_package_items(
+                    batch_id, package_id
+                )
+            ]
+            files = self.task_store.get_files(task_id, message_ids)
+            outcomes = {}
+            stalled = 0
+            for message_id in message_ids:
+                snapshot = files.get(str(message_id))
+                status = snapshot.status if snapshot is not None else None
+                outcomes[message_id] = (
+                    "downloaded" if status in done_statuses else "failed"
+                )
+                if status in done_statuses or status == FileStatus.UPLOAD_FAILED:
+                    continue
+                stalled += 1
+                self.task_store.upsert_file(
+                    task_id,
+                    message_id,
+                    status=FileStatus.FAILED,
+                    error=BATCH_STALLED,
+                )
+            done_count = list(outcomes.values()).count("downloaded")
+            if done_count == len(outcomes):
+                status, error = "completed", None
+            elif not stalled:
+                status, error = "upload_failed", "upload_failed"
+            else:
+                status = "completed_with_errors" if done_count else "failed"
+                error = BATCH_STALLED
+            failed = failed or status != "completed"
+            self._record_item_outcomes(batch_id, package_id, outcomes)
+            self.store.finish_download_batch_package(
+                batch_id, package_id, status, last_error=error
+            )
+            self._record_package_file_outcome(task_id, batch_id, package_id)
+        self.task_store.reconcile_task(
+            task_id,
+            status=TaskStatus.FAILED if failed else TaskStatus.COMPLETED,
+            error=BATCH_STALLED if failed else "",
+        )
 
     def _schedule_download_batch_owned(self, batch_id: int) -> bool:
         existing = self._download_batch_tasks.get(batch_id)
@@ -1359,11 +1516,14 @@ class ChannelLibraryService:
         except asyncio.CancelledError:
             if self._stopping:
                 self._requeue_interrupted_download_batch(batch_id)
+            elif batch_id in self._stalled_batch_ids:
+                self._fail_stalled_download_batch(batch_id)
             else:
                 self._cancel_unfinished_download_batch(batch_id)
             raise
         finally:
             self._running_download_batch_ids.discard(batch_id)
+            self._stalled_batch_ids.discard(batch_id)
             with _DOWNLOAD_BATCH_RUNNER_LOCK:
                 _DOWNLOAD_BATCH_RUNNERS.discard(runner_key)
 
@@ -1806,11 +1966,24 @@ class ChannelLibraryService:
             }
             media_items = []
             failed_message_ids = []
+            # 这个任务里已经传上云盘的文件（续跑、重试时）不再重下
+            uploaded = set()
+            if getattr(drive_config, "enable_upload_file", False) is True:
+                uploaded = {
+                    int(key)
+                    for key, snapshot in self.task_store.get_files(
+                        batch["task_id"], message_ids
+                    ).items()
+                    if snapshot.status == FileStatus.UPLOADED
+                }
+                node.completed_file_skip_message_ids.update(uploaded)
             for item_snapshot in item_snapshots:
                 message_id = int(
                     item_snapshot.get("source_message_id")
                     or item_snapshot["message_id"]
                 )
+                if message_id in uploaded:
+                    continue
                 message = found_by_id.get(message_id)
                 if message is None or getattr(message, "empty", False):
                     failed_message_ids.append(message_id)
@@ -1934,9 +2107,13 @@ class ChannelLibraryService:
                 error="waiting_for_disk_space",
             )
             try:
-                reservation = await self.disk_admission.acquire(
-                    str(attempt_id), reservation_bytes
-                )
+                self._disk_waiting_batch_ids.add(batch_id)
+                try:
+                    reservation = await self.disk_admission.acquire(
+                        str(attempt_id), reservation_bytes
+                    )
+                finally:
+                    self._disk_waiting_batch_ids.discard(batch_id)
             except DiskCapacityExceededError:
                 # 事前检查用的是单文件窗口，实际预留的是整包窗口，两者不一致时
                 # 事前检查会放行一个永远排不上队的包。这里兜住，只让这个包失败。
