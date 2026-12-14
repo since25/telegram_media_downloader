@@ -4,12 +4,20 @@ import asyncio
 import os
 import shutil
 import time
+from collections import deque
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Awaitable, Callable, Optional
 
 import pyrogram
+from pyrogram.file_id import FileId
 
 from module.app import DownloadStatus
+from module.flood_wait import (
+    FLOOD_WAIT_ERRORS,
+    flood_wait_listener,
+    flood_wait_seconds,
+)
 from module.transfer_progress import (
     TransferKey,
     TransferProgressTracker,
@@ -32,9 +40,14 @@ _MESSAGE_NOT_FOUND_ERRORS = tuple(
 EMPTY_DOWNLOAD_RESET_THRESHOLD = 6
 MEDIA_SESSION_RESET_COOLDOWN = 60.0
 MEDIA_SESSION_STOP_TIMEOUT = 10.0
+# 按 Telegram 要求等待的文件不算卡死、不消耗重试次数，但不能无限占着下载位：
+# 连续这么久没有新字节（或长限流累计等了这么久）就放弃。批次总时限是 6 小时。
+FLOOD_WAIT_GIVE_UP_SEC = 3600.0
 _empty_download_streak = 0
 _last_media_session_reset = 0.0
 _media_session_reset_lock = asyncio.Lock()
+# 事件循环只弱引用任务，后台关闭旧会话期间要自己留住
+_closing_sessions: "set[asyncio.Task]" = set()
 
 
 class EmptyDownloadError(ValueError):
@@ -60,14 +73,45 @@ async def reset_media_sessions(client, logger) -> int:
     stale_sessions = list(sessions.items())
     sessions.clear()
     for dc_id, session in stale_sessions:
-        try:
-            await asyncio.wait_for(session.stop(), timeout=MEDIA_SESSION_STOP_TIMEOUT)
-        except Exception as error:
-            logger.warning(
-                f"重建媒体会话: 停止 DC{dc_id} 的旧会话失败 "
-                f"({type(error).__name__}: {error})"
-            )
+        await _stop_media_session(dc_id, session, logger)
     return len(stale_sessions)
+
+
+async def _stop_media_session(dc_id, session, logger) -> None:
+    try:
+        await asyncio.wait_for(session.stop(), timeout=MEDIA_SESSION_STOP_TIMEOUT)
+    except Exception as error:
+        logger.warning(
+            f"重建媒体会话: 停止 DC{dc_id} 的旧会话失败 "
+            f"({type(error).__name__}: {error})"
+        )
+
+
+def discard_half_started_session(client, media, logger) -> bool:
+    """文件卡死时，丢掉该数据中心没启动完的媒体会话；返回是否丢了。
+
+    pyrogram 的 get_session 先写缓存再启动。卡在启动里被取消后，半成品会留在缓存，
+    之后的重试都拿它、再各空等五六分钟。必须在取消下载之前调用：取消会放开
+    media_sessions_lock，排队的下一个文件会立刻取走缓存里的半成品。
+
+    只动没启动完的：它此刻传不了任何数据，丢掉不会误伤正在下载的文件。不抢锁。
+    """
+
+    try:
+        dc_id = FileId.decode(media.file_id).dc_id
+        session = client.media_sessions.get(dc_id)
+        if session is None or session.is_started.is_set():
+            return False
+    except Exception:
+        return False
+    client.media_sessions.pop(dc_id)
+    logger.warning(f"DC{dc_id} 的媒体会话没启动完，已丢弃，下次下载重新连接")
+    closer = asyncio.get_running_loop().create_task(
+        _stop_media_session(dc_id, session, logger)
+    )
+    _closing_sessions.add(closer)
+    closer.add_done_callback(_closing_sessions.discard)
+    return True
 
 
 async def note_empty_download(client, logger) -> bool:
@@ -178,12 +222,21 @@ async def watch_stall(
     target_task: asyncio.Task,
     ui_file_name: str,
     runtime: TransferRuntime,
+    is_stopped: Callable[[], bool] = lambda: False,
+    before_stall_cancel: Callable[[], Any] = lambda: None,
 ) -> None:
     """Cancel a transfer only after its byte progress has stopped."""
 
     runtime.progress_tracker.start(key)
     while not target_task.done():
         await asyncio.sleep(5)
+        flood_waited = runtime.progress_tracker.flood_waited(key)
+        if flood_waited is not None and (
+            flood_waited > FLOOD_WAIT_GIVE_UP_SEC or is_stopped()
+        ):
+            runtime.progress_tracker.mark_flood_given_up(key)
+            target_task.cancel()
+            return
         last_ts = runtime.progress_tracker.last_progress_at(key)
         if last_ts is None:
             continue
@@ -193,22 +246,9 @@ async def watch_stall(
                 f"{timeout_s}s, cancelling download..."
             )
             runtime.progress_tracker.mark_stalled(key)
+            before_stall_cancel()
             target_task.cancel()
             return
-
-
-def _flood_wait_seconds(error: BaseException) -> int:
-    """Read the wait duration across supported Pyrogram versions."""
-
-    value = getattr(error, "value", None)
-    if value is None:
-        value = getattr(error, "seconds", None)
-    if value is None:
-        return 0
-    try:
-        return max(int(value), 0)
-    except (TypeError, ValueError):
-        return 0
 
 
 async def transfer_media(
@@ -318,9 +358,15 @@ async def transfer_media(
     max_retries = 3
     initial_retry_delay = 1
     max_retry_delay = 30
+    attempts = deque(range(max_retries))
+    flood_slept = 0
+
+    def is_stopped() -> bool:
+        return getattr(node, "is_stop_transmission", False) is True
 
     try:
-        for retry in range(max_retries):
+        while attempts:
+            retry = attempts.popleft()
             download_task = None
             watchdog_task = None
             try:
@@ -380,6 +426,9 @@ async def transfer_media(
                     )
                     await asyncio.sleep(retry_delay)
 
+                listener_token = flood_wait_listener.set(
+                    partial(runtime.progress_tracker.note_flood_wait, progress_key)
+                )
                 download_task = runtime.app.loop.create_task(
                     client.download_media(
                         message,
@@ -394,6 +443,7 @@ async def transfer_media(
                         ),
                     )
                 )
+                flood_wait_listener.reset(listener_token)
                 watchdog_task = runtime.app.loop.create_task(
                     watch_stall(
                         progress_key,
@@ -402,6 +452,13 @@ async def transfer_media(
                         download_task,
                         ui_file_name,
                         runtime,
+                        is_stopped,
+                        partial(
+                            discard_half_started_session,
+                            client,
+                            media,
+                            runtime.logger,
+                        ),
                     )
                 )
                 temp_download_path = await download_task
@@ -421,6 +478,16 @@ async def transfer_media(
                 raise EmptyDownloadError("download_media returned empty path")
 
             except asyncio.CancelledError:
+                if runtime.progress_tracker.flood_given_up(progress_key):
+                    reason = (
+                        "任务已停止"
+                        if is_stopped()
+                        else f"被限流超过 {FLOOD_WAIT_GIVE_UP_SEC:.0f} 秒仍没有新数据"
+                    )
+                    runtime.logger.error(
+                        f"Message[{message_id}] {ui_file_name}: {reason}，放弃下载"
+                    )
+                    return DownloadStatus.FailedDownload, None
                 if not runtime.progress_tracker.consume_stalled(progress_key):
                     raise
                 runtime.logger.warning(
@@ -443,12 +510,21 @@ async def transfer_media(
                 await asyncio.sleep(runtime.retry_timeout)
                 message = await runtime.fetch_message(client, message)
 
-            except pyrogram.errors.FloodWait as error:
-                wait_seconds = _flood_wait_seconds(error)
+            except FLOOD_WAIT_ERRORS as error:
+                # 读不出秒数时也至少等 1 秒，否则不消耗重试次数会变成空转
+                wait_seconds = max(flood_wait_seconds(error), 1)
+                flood_slept += wait_seconds
+                if flood_slept > FLOOD_WAIT_GIVE_UP_SEC or is_stopped():
+                    runtime.logger.error(
+                        f"Message[{message_id}] {ui_file_name}: "
+                        f"限流要求再等 {wait_seconds} 秒，累计 {flood_slept} 秒，放弃下载"
+                    )
+                    return DownloadStatus.FailedDownload, None
                 runtime.logger.warning(
                     "Message[{}]: FlowWait {}", message_id, wait_seconds
                 )
                 await asyncio.sleep(wait_seconds)
+                attempts.appendleft(retry)  # 等待不计入重试次数
 
             except TypeError:
                 if runtime.retry_timed_out(retry, message_id):

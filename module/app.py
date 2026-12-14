@@ -198,6 +198,9 @@ class TaskNode:
         self.package_naming_context = None
         self.prescan_batch_in_progress = False
         self.active_file_lifecycles = 0
+        # 本任务在下载队列里排队的、已被 worker 取走但还没收尾的文件数
+        self.queued_file_count = 0
+        self.worker_file_count = 0
 
     def skip_msg_id(self, msg_id: int):
         """Skip if message id out of range"""

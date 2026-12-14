@@ -75,7 +75,8 @@ from module.download_transfer import (
     watch_stall as _watch_transfer_stall,
 )
 from module.download_runtime import DownloadRuntime, run_application
-from module.download_queue import enqueue_download, run_worker
+from module.download_queue import enqueue_download, run_worker, wait_for_node_files
+from module.flood_wait import install_flood_wait_observer
 from module.package_download import (
     build_package_result as _build_package_result,
     maybe_await as _package_maybe_await,
@@ -339,6 +340,7 @@ def _configure_logging() -> None:
     logging.getLogger("pyrogram.session.session").addFilter(LogFilter())
     logging.getLogger("pyrogram.client").addFilter(LogFilter())
     logging.getLogger("pyrogram").setLevel(logging.WARNING)
+    install_flood_wait_observer()
     _logging_configured = True
 
 
@@ -1651,7 +1653,8 @@ async def download_prepared_messages(
             await report_bot_status(node.bot, node)
             await asyncio.sleep(5)
 
-        await queue.join()
+        # 只等本批自己的文件收尾（含上传），不等全局队列里别的批次
+        await wait_for_node_files(node)
         await report_bot_status(node.bot, node)
         logger.info(
             "消息下载任务已全部完成 - "

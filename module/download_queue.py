@@ -15,6 +15,24 @@ from module.task_state import (
 from module.transfer_progress import transfer_key
 
 
+def _shift_count(node, name: str, delta: int) -> None:
+    setattr(node, name, max(int(getattr(node, name, 0) or 0) + delta, 0))
+
+
+async def wait_for_node_files(node) -> None:
+    """等这个任务自己的文件全部收尾（含上传），不受其他任务影响。
+
+    下载状态落定时上传还没做完，所以不能只看状态。任务停止后，还在排队的文件
+    会被 worker 直接丢弃、不会再开始，因此只等已经被 worker 取走的。
+    """
+
+    while getattr(node, "worker_file_count", 0) or (
+        getattr(node, "queued_file_count", 0)
+        and not getattr(node, "is_stop_transmission", False)
+    ):
+        await asyncio.sleep(0.1)
+
+
 async def enqueue_download(
     message,
     node,
@@ -86,10 +104,12 @@ async def enqueue_download(
             }
 
         download_intent = await activity_gate.register_download_intent()
+        _shift_count(node, "queued_file_count", 1)
         try:
             await queue.put((message, node, download_intent, naming_snapshot))
             enqueued = True
         except BaseException:
+            _shift_count(node, "queued_file_count", -1)
             download_intent.cancel()
             raise
 
@@ -154,6 +174,7 @@ async def run_worker(
         real_client = None
         download_intent = None
         naming_snapshot = None
+        counted = False
 
         try:
             logger.info(
@@ -177,6 +198,9 @@ async def run_worker(
             if not node:
                 logger.error("worker: node is None")
                 continue
+            _shift_count(node, "queued_file_count", -1)
+            _shift_count(node, "worker_file_count", 1)
+            counted = True
 
             msg_id = getattr(message, "id", "N/A")
             task_id = getattr(node, "task_id", "N/A")
@@ -219,6 +243,9 @@ async def run_worker(
                 queue.task_done()
             except Exception as error:
                 logger.error(f"worker: task_done failed: {error}")
+
+            if counted:
+                _shift_count(node, "worker_file_count", -1)
 
             del message
             del node
