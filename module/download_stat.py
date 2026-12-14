@@ -17,6 +17,9 @@ from module.transfer_progress import TransferKey, TransferProgressTracker, trans
 
 download_progress_tracker = TransferProgressTracker()
 
+# 超过这么久没有新数据就算没在下载；Telegram 限流时两块数据之间会隔 3-8 秒
+SPEED_IDLE_SEC = 10.0
+
 
 class DownloadState(Enum):
     """Download state"""
@@ -35,6 +38,7 @@ class DownloadResultStore:
         self._total_download_speed = 0
         self._total_download_size = 0
         self._last_download_time = self._clock()
+        self._last_sample_time = self._last_download_time
 
     def observe(
         self,
@@ -50,6 +54,12 @@ class DownloadResultStore:
         now = self._clock()
         downloaded = int(downloaded_size)
         with self._lock:
+            # 停顿后重新开始：空闲时间不算进速度
+            if now - self._last_sample_time > SPEED_IDLE_SEC:
+                self._total_download_speed = 0
+                self._total_download_size = 0
+                self._last_download_time = now
+            self._last_sample_time = now
             entry = self._entries.get(key)
             if entry is None:
                 per_file_delta = downloaded
@@ -128,6 +138,8 @@ class DownloadResultStore:
     @property
     def total_download_speed(self) -> int:
         with self._lock:
+            if self._clock() - self._last_sample_time > SPEED_IDLE_SEC:
+                return 0
             return self._total_download_speed
 
     def reset(self) -> None:
@@ -138,6 +150,7 @@ class DownloadResultStore:
             self._total_download_speed = 0
             self._total_download_size = 0
             self._last_download_time = self._clock()
+            self._last_sample_time = self._last_download_time
 
 
 _download_results = DownloadResultStore()

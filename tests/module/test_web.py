@@ -1694,7 +1694,7 @@ class WebTestCase(unittest.TestCase):
             self.assertIn('id="download_state"', html)
             self.assertIn('id="logout_btn"', html)
             self.assertIn('id="tab_tasks"', html)
-            self.assertIn('id="tab_files"', html)
+            self.assertNotIn('id="tab_files"', html)
             self.assertIn('id="tab_publishing"', html)
             self.assertIn('id="tab_config"', html)
             self.assertIn('id="app_version"', html)

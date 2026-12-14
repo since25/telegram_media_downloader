@@ -73,6 +73,19 @@ def test_task_detail_has_unified_header_and_guards_async_identity():
     assert "renderDetail(t); pollTasks();" not in html
 
 
+def test_task_list_pages_and_detail_opens_as_fixed_side_panel():
+    html = INDEX_TEMPLATE.read_text(encoding="utf-8")
+    css = INDEX_CSS.read_text(encoding="utf-8")
+
+    assert "const TASK_PAGE = 20" in html
+    assert 'id="task_more"' in html
+    assert 'id="detail_close"' in html
+    panel = re.search(r"\n\.task-detail-panel \{([^}]*)\}", css).group(1)
+    assert "position: fixed" in panel
+    assert "overflow-y: auto" in panel
+    assert ".task-detail-panel[hidden] { display: none; }" in css
+
+
 def test_task_panel_styles_are_scoped_and_responsive():
     css = INDEX_CSS.read_text(encoding="utf-8")
 

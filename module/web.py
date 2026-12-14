@@ -1400,6 +1400,24 @@ def create_aggregate_package_download_batch(package_id: int):
     )
 
 
+@_flask_app.route("/api/download-overview")
+@login_required
+@_channel_api
+def download_overview():
+    """近 24 小时和近 7 天的资源包下载统计。"""
+
+    _require_query_fields()
+    _require_no_body()
+    store = _channel_service().store
+    now = time.time()
+    return jsonify(
+        {
+            "24h": store.get_download_overview(now - 86400),
+            "7d": store.get_download_overview(now - 7 * 86400),
+        }
+    )
+
+
 @_flask_app.route("/api/download-batches/<int:batch_id>/results")
 @login_required
 @_channel_api
@@ -2134,11 +2152,13 @@ def get_upload_list():
     return jsonify(result)
 
 
-def _task_dashboard_payload(app: Optional[Application] = None) -> dict:
+def _task_dashboard_payload(
+    app: Optional[Application] = None, limit: int = 100
+) -> dict:
     """Build the Web task dashboard payload."""
 
     hide_file_name = bool(getattr(app, "hide_file_name", False)) if app else False
-    payload = get_task_store().dashboard(hide_file_name=hide_file_name)
+    payload = get_task_store().dashboard(hide_file_name=hide_file_name, limit=limit)
     payload.update(
         {
             "download_state": get_download_state().name,
@@ -2155,7 +2175,10 @@ def task_dashboard():
     """Return task dashboard summary for the Web UI."""
 
     app = _active_app()
-    payload = _task_dashboard_payload(app)
+    payload = _task_dashboard_payload(
+        app,
+        limit=_as_positive_int(request.args.get("limit"), 100, minimum=1, maximum=500),
+    )
     # 列表只含最近更新的一批任务；从资源包页点过来的较早任务按需补进列表。
     included = request.args.get("include")
     if included and all(task["task_id"] != included for task in payload["tasks"]):

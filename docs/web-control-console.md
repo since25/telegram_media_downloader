@@ -23,7 +23,7 @@ elapsed time, at least 1 MiB of byte movement, or the final sample is retained. 
 progress work runs outside the downloader event-loop thread, and each task/file pair has
 at most one progress write in flight. The stall watchdog and Pyrogram callback share one
 process-local tracker keyed by task, chat, and message; only increasing byte counts
-refresh the stall heartbeat. The live Files-page cache uses the same three-part identity
+refresh the stall heartbeat. The live transfer cache uses the same three-part identity
 and exposes only synchronized snapshots, so concurrent tasks for the same Telegram
 message cannot overwrite or clear each other's display state.
 
@@ -33,6 +33,19 @@ easy to scan. Selecting a row opens the detail panel below it; ordinary file tas
 prescan tasks share the same task identity, status, current-file, and action header while
 retaining their existing file/package APIs and controls. The selected row is keyboard
 focusable and can be opened with Enter or Space.
+
+任务页布局（2026-12-14）：
+
+- 点任务行后，详情固定在屏幕右侧打开，不用滚到页面底部；关闭按钮或 Esc 收起，面板开着时可以直接点下一行。
+- 列表每次显示 20 条，进行中的排在最前；“加载更多”再加 20 条，标题旁的数字是真实总数。
+  历史最多保留最近 200 个已结束的任务，与重启无关。
+  `GET /api/task-dashboard` 新增可选参数 `limit`（默认 100，最多 500）。
+- “下载概况”来自 `GET /api/download-overview`，一次返回 `24h` 和 `7d` 两组：下完的资源包、失败的资源包、
+  下载量和各频道的包数，每 30 秒刷新。同一个包多次下载按最后一次算，取消的不计；下载量只算
+  真正下到的文件，没有逐文件结果的旧记录按整包算。直接贴链接下载的任务不在频道库里，不计入这里。
+- 下载速度超过 10 秒没有新数据就显示 0（以前会一直停在最后一次的数值）。
+- “文件”页已去掉：文件一结束记录就会清除，它的“已完成”一直是空的；正在传的文件在任务详情里看。
+  `/get_download_list`、`/get_upload_list`、`/clear_download_list` 接口保留。
 
 Single-package channel-library tasks use the resource-package title instead of the
 generic `1 packages` label. Their detail panel shows the persisted package title,

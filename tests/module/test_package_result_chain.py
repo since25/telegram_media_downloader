@@ -417,7 +417,7 @@ def test_dashboard_include_parameter_appends_unlisted_task(web_env, monkeypatch)
         monkeypatch.setattr(
             env.web,
             "_task_dashboard_payload",
-            lambda app=None: {"tasks": [], "active_task_count": 0},
+            lambda app=None, limit=100: {"tasks": [], "active_task_count": 0},
         )
         plain = env.client.get("/api/task-dashboard").get_json()
         pinned = env.client.get("/api/task-dashboard?include=pinned-old").get_json()
@@ -448,7 +448,7 @@ def test_package_page_template_has_result_chain_contracts():
     assert "data-open-task=" in html
     assert "data-open-package=" in html
     assert "data-open-channel=" in html
-    assert "/api/task-dashboard?include=" in html
+    assert "query.set('include', state.pinnedTaskId)" in html
     assert "function aggregateDestination(pkg)" in html
     # 定时刷新不再收起已展开的行。
     assert "if (!append) state.aggregate.expandedItems = {};" not in html

@@ -15,14 +15,12 @@
       </div>
       <div class="app-tab-list" role="tablist">
         <button type="button" class="app-tab" data-tab="tasks" role="tab" id="app_tab_tasks" aria-controls="tab_tasks" aria-selected="true" aria-current="page">任务</button>
-        <button type="button" class="app-tab" data-tab="files" role="tab" id="app_tab_files" aria-controls="tab_files" aria-selected="false">文件</button>
         <button type="button" class="app-tab" data-tab="packages" role="tab" id="app_tab_packages" aria-controls="tab_packages" aria-selected="false">资源包</button>
         <button type="button" class="app-tab" data-tab="publishing" role="tab" id="app_tab_publishing" aria-controls="tab_publishing" aria-selected="false"{% if not publishing_enabled %} hidden{% endif %}>发布</button>
         <button type="button" class="app-tab" data-tab="channel-library" role="tab" id="app_tab_channel_library" aria-controls="tab_channel-library" aria-selected="false">频道</button>
         <button type="button" class="app-tab" data-tab="keyword-monitor" role="tab" id="app_tab_keyword_monitor" aria-controls="tab_keyword-monitor" aria-selected="false">关键词监控</button>
         <button type="button" class="app-tab" data-tab="config" role="tab" id="app_tab_config" aria-controls="tab_config" aria-selected="false">高级配置</button>
       </div>
-      <span class="nums text-muted" id="nav_total_speed" style="margin-left:auto;font-size:13px;display:none"></span>
       <button type="button" class="state-chip" id="download_state" data-value="{{ download_state }}">
         <span class="live-dot"></span><span id="download_state_text">运行中</span>
       </button>
@@ -58,29 +56,29 @@
           <span class="text-muted nums" id="task_submit_status" style="font-size:12px;white-space:nowrap"></span>
         </div>
 
-        <!-- stat strip -->
-        <div class="stat-strip">
-          <div class="card blueprint" style="gap:4px;padding:12px 14px">
-            <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
-            <div class="card-kicker">进行中</div>
-            <div style="font-family:var(--font-heading);font-size:26px;line-height:1" class="nums" id="sum_active">0</div>
+        <!-- 下载概况 -->
+        <section class="card blueprint download-overview" aria-labelledby="overview_title">
+          <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
+          <div class="task-panel-header">
+            <span class="task-panel-title" id="overview_title">下载概况</span>
+            <div class="seg" role="group" aria-label="统计时段">
+              <label class="seg-opt"><input type="radio" name="overview_window" value="24h" checked>24 小时</label>
+              <label class="seg-opt"><input type="radio" name="overview_window" value="7d">7 天</label>
+            </div>
           </div>
-          <div class="card blueprint" style="gap:4px;padding:12px 14px">
-            <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
-            <div class="card-kicker">已完成</div>
-            <div style="font-family:var(--font-heading);font-size:26px;line-height:1" class="nums" id="sum_completed">0</div>
+          <div class="overview-body">
+            <div class="overview-stats">
+              <div><span class="card-kicker">进行中的任务</span><b class="nums" id="sum_active">0</b></div>
+              <div><span class="card-kicker">下完的资源包</span><b class="nums" id="overview_completed">—</b></div>
+              <div><span class="card-kicker">失败的资源包</span><b class="nums" id="overview_failed">—</b></div>
+              <div><span class="card-kicker">下载量</span><b class="nums" id="overview_bytes">—</b></div>
+            </div>
+            <div class="overview-sources">
+              <span class="card-kicker">资源包来源</span>
+              <div class="channel-resource-list" id="overview_sources"></div>
+            </div>
           </div>
-          <div class="card blueprint" style="gap:4px;padding:12px 14px">
-            <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
-            <div class="card-kicker">状态</div>
-            <div style="font-family:var(--font-heading);font-size:26px;line-height:1;display:flex;align-items:center;gap:8px" id="sum_state"><span class="live-dot"></span><span id="sum_state_text">—</span></div>
-          </div>
-          <div class="card blueprint" style="gap:4px;padding:12px 14px">
-            <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
-            <div class="card-kicker">当前速度</div>
-            <div style="font-family:var(--font-heading);font-size:26px;line-height:1" class="nums" id="sum_speed">0.00B/s</div>
-          </div>
-        </div>
+        </section>
 
         <!-- system monitor: upload throughput + disk / cpu / memory -->
         <div class="card blueprint" style="padding:0;gap:0">
@@ -148,11 +146,11 @@
               <tbody id="task_rows"></tbody>
             </table>
           </div>
+          <div class="task-detail-more" id="task_more" hidden><button type="button" class="btn btn-secondary">加载更多</button></div>
         </section>
 
         <!-- task detail: type-aware (T6) — ordinary file table / prescan package list / prescan downloading -->
-        <div class="card blueprint task-detail-panel" id="task_detail" aria-labelledby="detail_title" hidden>
-          <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
+        <aside class="task-detail-panel" id="task_detail" aria-labelledby="detail_title" hidden>
           <div class="task-detail-header">
             <div class="task-detail-heading">
               <div class="task-detail-title-row">
@@ -161,12 +159,17 @@
               </div>
               <div class="task-detail-meta" id="detail_meta"></div>
             </div>
-            <div class="task-detail-actions" id="detail_actions"></div>
+            <div class="task-detail-buttons">
+              <div class="task-detail-actions" id="detail_actions"></div>
+              <button type="button" class="btn btn-ghost" id="detail_close" aria-label="关闭详情">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+              </button>
+            </div>
           </div>
           <div class="task-current-file" id="detail_current_file" hidden></div>
           <div class="task-detail-toolbar" id="prescan_controls" hidden></div>
           <div id="detail_body"></div>
-        </div>
+        </aside>
 
       </div>
       <div class="tab-panel" id="tab_publishing" role="tabpanel" aria-labelledby="app_tab_publishing" data-panel="resource-delivery">
@@ -539,62 +542,6 @@
         </div>
       </div>
 
-      <div class="tab-panel" id="tab_files" role="tabpanel" aria-labelledby="app_tab_files">
-
-        <!-- 下载中 -->
-        <div class="card blueprint" style="padding:0;gap:0">
-          <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
-          <div style="display:flex;align-items:center;justify-content:space-between;padding:13px 16px;border-bottom:1px solid var(--color-divider)">
-            <div style="display:flex;align-items:baseline;gap:9px">
-              <span style="font-family:var(--font-heading);font-weight:600;font-size:16px">下载中</span>
-              <span class="tag tag-accent" id="dl_count">0</span>
-            </div>
-            <span style="display:flex;align-items:center;gap:7px;font-size:13px;color:var(--color-neutral-600)">总速度 <b class="nums" style="color:var(--color-text)" id="dl_total_speed">0.00 B/s</b></span>
-          </div>
-          <div class="table-scroll">
-            <table class="table" style="font-size:13px">
-              <thead><tr><th style="padding-left:16px">会话</th><th>ID</th><th>文件名</th><th>大小</th><th>下载进度</th><th style="padding-right:16px">下载速度</th></tr></thead>
-              <tbody id="dl_rows"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <!-- 上传中 -->
-        <div class="card blueprint" style="padding:0;gap:0">
-          <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
-          <div style="display:flex;align-items:center;justify-content:space-between;padding:13px 16px;border-bottom:1px solid var(--color-divider)">
-            <div style="display:flex;align-items:baseline;gap:9px">
-              <span style="font-family:var(--font-heading);font-weight:600;font-size:16px">上传中</span>
-              <span class="tag tag-accent" id="ul_count">0</span>
-            </div>
-          </div>
-          <div class="table-scroll">
-            <table class="table" style="font-size:13px">
-              <thead><tr><th style="padding-left:16px">会话</th><th>ID</th><th>文件名</th><th>大小</th><th>上传进度</th><th style="padding-right:16px">上传速度</th></tr></thead>
-              <tbody id="ul_rows"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <!-- 已完成 -->
-        <div class="card blueprint" style="padding:0;gap:0">
-          <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
-          <div style="display:flex;align-items:center;justify-content:space-between;padding:13px 16px;border-bottom:1px solid var(--color-divider)">
-            <div style="display:flex;align-items:baseline;gap:9px">
-              <span style="font-family:var(--font-heading);font-weight:600;font-size:16px">已完成</span>
-              <span class="tag tag-neutral" id="done_count">0</span>
-            </div>
-            <button type="button" class="btn btn-ghost" id="clear_done_btn" style="padding:5px 9px;font-size:12px">清空已完成</button>
-          </div>
-          <div class="table-scroll">
-            <table class="table" style="font-size:13px">
-              <thead><tr><th style="padding-left:16px">会话</th><th>ID</th><th>文件名</th><th>大小</th><th style="padding-right:16px">保存路径</th></tr></thead>
-              <tbody id="done_rows"></tbody>
-            </table>
-          </div>
-        </div>
-
-      </div>
       <div class="tab-panel" id="tab_config" role="tabpanel" aria-labelledby="app_tab_config">
 
         <!-- 存储 -->
@@ -729,12 +676,14 @@
         pendingLibraryId:null,pendingPackageId:null,counts:null,
         pages:[],applied:null,queue:Promise.resolve(),pending:0,tick:0},
       detailPager:null, detailDoneKey:null, prescanExpanded:new Set(), prescanFiles:{}, prescanPackageCache:{},
-      pinnedTaskId:null, taskFocusPackageId:null,
+      pinnedTaskId:null, taskFocusPackageId:null, taskTotals:{}, overview:null,
       keywordMonitor:{groups:[],selectedGroupId:null,history:[],historyNextCursor:null,
         summary:null,retrying:false,draftDirty:false,draft:null,
         pages:[],polling:false,tick:0},
       resourceDelivery:{items:[],payload:null,polling:false,filter:'all',disabled:false} };
     let taskFilter = 'all';
+    const TASK_PAGE = 20;
+    let taskShown = TASK_PAGE;
 
     const ICONS = {
       download:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/>',
@@ -868,7 +817,12 @@
                       : taskFilter === 'done' ? tasks.filter(t => TERMINAL.includes(t.status))
                       : tasks;
       const tbody = $('#task_rows');
-      $('#task_count').textContent = filtered.length;
+      // 进行中的排在前面，免得排队的任务被最近结束的挤到后面去。
+      const rows = [...filtered.filter(t => !TERMINAL.includes(t.status)),
+                    ...filtered.filter(t => TERMINAL.includes(t.status))].slice(0, taskShown);
+      const total = state.taskTotals[taskFilter] || 0;
+      $('#task_count').textContent = total;
+      $('#task_more').hidden = rows.length >= total;
       if (!filtered.length) {
         const message = taskFilter === 'active' ? '当前没有进行中的任务'
                       : taskFilter === 'done' ? '当前没有已完成的任务'
@@ -876,7 +830,7 @@
         setHTML(tbody, `<tr class="task-empty-row"><td colspan="5">${message}</td></tr>`);
         return;
       }
-      setHTML(tbody, filtered.map(t => {
+      setHTML(tbody, rows.map(t => {
         const selected = t.task_id === state.selectedTaskId;
         const title = t.title || '未命名任务';
         const failed = Number(t.failed_count) || 0;
@@ -921,6 +875,32 @@
     async function getJSON(url){ const r = await appFetch(url); return r.json(); }
     async function postJSON(url, body){ const r = await mutationFetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined}); return r.json(); }
 
+    function renderOverview(){
+      const data = state.overview && state.overview[$('input[name="overview_window"]:checked').value];
+      if (!data) return;
+      $('#overview_completed').textContent = data.completed_package_count;
+      $('#overview_failed').textContent = data.failed_package_count;
+      $('#overview_bytes').textContent = formatChannelBytes(data.downloaded_bytes);
+      const top = data.sources.slice(0,5), rest = data.sources.slice(5);
+      if (rest.length) top.push({title:`其他 ${rest.length} 个频道`,
+        package_count:rest.reduce((sum,item)=>sum+item.package_count,0)});
+      const max = Math.max(1,...top.map(item=>item.package_count));
+      setHTML($('#overview_sources'), top.length ? top.map(item=>
+        `<div class="channel-resource-row" title="${escapeHtml(item.title)}"><span>${escapeHtml(item.title)}</span><span class="channel-resource-track"><i style="width:${item.package_count/max*100}%"></i></span><b class="nums">${item.package_count}</b></div>`
+      ).join('') : '<div class="channel-resource-empty">这段时间没有下完的资源包</div>');
+    }
+    async function pollOverview(){
+      try {
+        const data = await getJSON('/api/download-overview');
+        if (!data['24h']) return;
+        state.overview = data;
+        renderOverview();
+      } catch (_) {
+        // 保留上一次的数字，下一轮再试。
+      }
+    }
+    document.querySelectorAll('input[name="overview_window"]').forEach(r=>r.addEventListener('change', renderOverview));
+
     async function pollTasks() {
       if (state.taskPolling) return;
       state.taskPolling = true;
@@ -928,24 +908,21 @@
         // 系统指标与任务列表同时取，不等任务列表回来再发。
         const sysRequest = getJSON('/api/system');
         sysRequest.catch(()=>{});
-        const dash = await getJSON(state.pinnedTaskId
-          ? `/api/task-dashboard?include=${encodeURIComponent(state.pinnedTaskId)}`
-          : '/api/task-dashboard');
+        // 平时只取最近 100 个；点“加载更多”翻过去了才多取。
+        const query = new URLSearchParams({limit:Math.max(100, taskShown + (state.taskTotals.active||0))});
+        if (state.pinnedTaskId) query.set('include', state.pinnedTaskId);
+        const dash = await getJSON(`/api/task-dashboard?${query}`);
         const tasks = dash.tasks || [];
         state.lastTasksById = Object.fromEntries(tasks.map(t=>[t.task_id,t]));
+        state.taskTotals = {active:dash.active_task_count, done:dash.completed_task_count,
+          all:dash.active_task_count + dash.completed_task_count};
         renderTaskTable(tasks);
         $('#sum_active').textContent = dash.active_task_count;
-        $('#sum_completed').textContent = dash.completed_task_count;
-        $('#sum_speed').textContent = dash.download_speed;
         $('#foot_speed').textContent = '⬇ ' + dash.download_speed;
         setStateChip(dash.download_state);
         if (state.selectedTaskId && !state.lastTasksById[state.selectedTaskId]){
           // selected task is gone (e.g. cancel discarded it) — don't keep showing stale detail
-          state.selectedTaskId = null;
-          state.pinnedTaskId = null;
-          state.detailGeneration += 1;
-          state.detailRequestTaskId = null;
-          $('#task_detail').hidden = true;
+          closeTaskDetail();
         }
         if (state.selectedTaskId && state.lastTasksById[state.selectedTaskId])
           renderDetail(state.lastTasksById[state.selectedTaskId], {showLoading:false});
@@ -2653,44 +2630,6 @@
     });
 
     // ── files (T7): 下载中 / 上传中 / 已完成 three stacked tables ──
-    function fileRows(rows, columns, empty, render){
-      return rows.length ? rows.map(render).join('')
-        : `<tr class="task-empty-row"><td colspan="${columns}">${empty}</td></tr>`;
-    }
-    function progressBar(value){
-      return `<div style="display:flex;align-items:center;gap:8px"><div class="track" style="width:120px"><i style="width:${value}%"></i></div><span class="nums text-muted" style="font-size:11px">${value}%</span></div>`;
-    }
-    async function pollFiles(){
-      if (state.filesPolling) return;
-      state.filesPolling = true;
-      try {
-        // 这里只用总下载速度，取轻量的速度接口，不拉整份任务列表。
-        const [dl, ul, done, dash] = await Promise.all([
-          getJSON('/get_download_list?already_down=false'),
-          getJSON('/get_upload_list'),
-          getJSON('/get_download_list?already_down=true'),
-          getJSON('/get_download_status'),
-        ]);
-        $('#nav_total_speed').textContent = '⬇ ' + dash.download_speed;
-        $('#dl_total_speed').textContent = dash.download_speed;
-        $('#foot_speed').textContent = '⬇ ' + dash.download_speed;
-        $('#dl_count').textContent = dl.length;
-        $('#ul_count').textContent = ul.length;
-        $('#done_count').textContent = done.length;
-        const cells = r => `<td style="padding-left:16px">${escapeHtml(r.chat)}</td><td class="nums">${escapeHtml(r.id)}</td><td>${escapeHtml(r.filename)}</td>
-          <td class="nums">${escapeHtml(r.total_size)}</td>`;
-        setHTML($('#dl_rows'), fileRows(dl, 6, '没有下载中的文件', r=>`<tr>${cells(r)}<td>${progressBar(r.download_progress)}</td>
-          <td class="nums text-muted" style="padding-right:16px">${escapeHtml(r.download_speed)}</td></tr>`));
-        setHTML($('#ul_rows'), fileRows(ul, 6, '没有上传中的文件', r=>`<tr>${cells(r)}<td>${progressBar(r.upload_progress)}</td>
-          <td class="nums text-muted" style="padding-right:16px">${escapeHtml(r.upload_speed)}</td></tr>`));
-        setHTML($('#done_rows'), fileRows(done, 5, '没有已完成的文件', r=>`<tr>${cells(r)}<td class="text-muted" style="padding-right:16px;font-family:ui-monospace,Menlo,monospace;font-size:12px">${escapeHtml(r.save_path)}</td></tr>`));
-      } catch (_) {
-        // 保留上一次的画面，下一秒再试。
-      } finally {
-        state.filesPolling = false;
-      }
-    }
-    $('#clear_done_btn').addEventListener('click', async () => { await postJSON('/clear_download_list'); pollFiles(); });
     // ── config (T8): chip multi-select + switch toggle helpers, load/save /api/settings ──
     const OPTION_LABELS = {
       audio:'音频', photo:'图片', video:'视频', document:'文档', voice:'语音', video_note:'视频笔记',
@@ -2795,13 +2734,14 @@
       const chip = $('#download_state'), on = dstate === 'Downloading';
       $('#download_state_text').textContent = on ? '运行中' : '已暂停';
       chip.dataset.value = on ? 'pause' : 'continue';
-      $('#sum_state_text').textContent = on ? '运行中' : '已暂停';
     }
 
     function startPolling(tab){
       stopPolling();
-      if (tab==='tasks'){ pollTasks(); state.timers.tasks = setInterval(pollTasks, 1000); }
-      else if (tab==='files'){ pollFiles(); state.timers.files = setInterval(pollFiles, 1000); }  // T7
+      if (tab==='tasks'){
+        pollTasks(); state.timers.tasks = setInterval(pollTasks, 1000);
+        pollOverview(); state.timers.overview = setInterval(pollOverview, 30000);
+      }
       else if (tab==='publishing'){ pollResourceDeliveries(); state.timers.publishing = setInterval(pollResourceDeliveries, 1000); }
       else if (tab==='packages'){
         activateAggregatePackages();
@@ -2825,7 +2765,6 @@
       a.setAttribute('aria-selected','true');
       document.querySelectorAll('.tab-panel').forEach(p=>p.classList.remove('active'));
       $('#tab_'+tab).classList.add('active');
-      $('#nav_total_speed').style.display = tab==='files' ? '' : 'none';
       startPolling(tab);
     }));
     $('.app-tab-list').addEventListener('keydown', e => {
@@ -2872,6 +2811,7 @@
     // task filter buttons
     document.querySelectorAll('button[data-filter]').forEach(btn => btn.addEventListener('click', () => {
       taskFilter = btn.dataset.filter;
+      taskShown = TASK_PAGE;
       document.querySelectorAll('button[data-filter]').forEach(btn => {
         const selected = btn.dataset.filter === taskFilter;
         btn.classList.toggle('btn-secondary', selected);
@@ -2880,6 +2820,25 @@
       });
       renderTaskTable(Object.values(state.lastTasksById));
     }));
+    $('#task_more').addEventListener('click', () => {
+      taskShown += TASK_PAGE;
+      renderTaskTable(Object.values(state.lastTasksById));
+      pollTasks();
+    });
+    function closeTaskDetail(){
+      const box = $('#task_detail'), id = state.selectedTaskId, hadFocus = box.contains(document.activeElement);
+      state.selectedTaskId = null;
+      state.pinnedTaskId = null;
+      state.detailGeneration += 1;
+      state.detailRequestTaskId = null;
+      box.hidden = true;
+      renderTaskTable(Object.values(state.lastTasksById));
+      if (hadFocus) [...document.querySelectorAll('#task_rows tr[data-id]')].find(tr=>tr.dataset.id===id)?.focus();
+    }
+    $('#detail_close').addEventListener('click', closeTaskDetail);
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && $('#tab_tasks').classList.contains('active') && !$('#task_detail').hidden) closeTaskDetail();
+    });
     // task action buttons (event delegation)
     $('#task_rows').addEventListener('click', async e => {
       const btn = e.target.closest('button[data-act]');
@@ -2924,7 +2883,8 @@
     function selectTask(id, type){ state.selectedTaskId=id; state.selectedTaskType=type;
       if (id !== state.pinnedTaskId){ state.pinnedTaskId = null; state.taskFocusPackageId = null; }
       renderTaskTable(Object.values(state.lastTasksById));
-      const t = state.lastTasksById[id]; if (t) renderDetail(t); }
+      const t = state.lastTasksById[id]; if (t) renderDetail(t);
+      $('#task_detail').scrollTop = 0; }
 
     // state chip + logout
     $('#download_state').addEventListener('click', async () => {

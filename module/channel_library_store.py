@@ -3681,6 +3681,67 @@ class ChannelLibraryStore(PackageCoverMixin):
                 ],
             )
 
+    def get_download_overview(self, since: float) -> dict:
+        """统计 since 之后结束的资源包下载。
+
+        同一个包多次下载只按最后一次算；下载量只算真正下到的文件，
+        没有逐文件结果的旧记录，下完的按整包算。
+        """
+
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT attempt.library_id, library.title, attempt.package_id,
+                       attempt.status, MAX(attempt.batch_id)
+                FROM channel_download_batch_packages AS attempt
+                JOIN channel_libraries AS library ON library.id = attempt.library_id
+                WHERE attempt.completed_at >= ?
+                GROUP BY attempt.library_id, attempt.package_id
+                """,
+                (float(since),),
+            ).fetchall()
+            downloaded_bytes = connection.execute(
+                """
+                SELECT COALESCE(SUM(media.file_size), 0)
+                FROM channel_download_batch_packages AS attempt
+                JOIN channel_download_batch_items AS item
+                  ON item.batch_id = attempt.batch_id
+                 AND item.package_id = attempt.package_id
+                JOIN channel_media_messages AS media
+                  ON media.library_id = item.library_id
+                 AND media.message_id = item.message_id
+                WHERE attempt.completed_at >= ?
+                  AND (item.outcome = 'downloaded'
+                       OR (item.outcome IS NULL AND attempt.status = 'completed'))
+                """,
+                (float(since),),
+            ).fetchone()[0]
+        sources: dict[int, dict] = {}
+        completed = failed = 0
+        for row in rows:
+            if row["status"] == "completed":
+                completed += 1
+                source = sources.setdefault(
+                    int(row["library_id"]),
+                    {
+                        "library_id": int(row["library_id"]),
+                        "title": row["title"],
+                        "package_count": 0,
+                    },
+                )
+                source["package_count"] += 1
+            elif row["status"] != "cancelled":
+                failed += 1
+        return {
+            "completed_package_count": completed,
+            "failed_package_count": failed,
+            "downloaded_bytes": int(downloaded_bytes),
+            "sources": sorted(
+                sources.values(),
+                key=lambda item: (-item["package_count"], item["library_id"]),
+            ),
+        }
+
     def get_download_batch_results(self, batch_id: int) -> Optional[dict]:
         """Return one batch's per-file outcomes without any file metadata."""
 

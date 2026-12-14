@@ -2183,7 +2183,7 @@ def test_channel_library_tab_has_one_complete_spa_dom_contract():
         '<button type="button" class="app-tab" data-tab="channel-library" role="tab"'
         in html
     )
-    assert html.count('role="tabpanel"') == 7
+    assert html.count('role="tabpanel"') == 6
     assert 'aria-labelledby="app_tab_channel_library"' in html
     assert "['ArrowLeft','ArrowRight'].includes(e.key)" in html
     assert "next.focus(); next.click();" in html
@@ -2438,3 +2438,16 @@ def test_results_endpoint(web_env):
     assert env.client.get("/api/download-batches/999/results").status_code == 404
     env.web._flask_app.config["LOGIN_DISABLED"] = False
     assert env.client.get(route).status_code in {302, 401}
+
+
+def test_download_overview_returns_both_windows(web_env):
+    response = web_env.client.get("/api/download-overview")
+
+    assert response.status_code == 200
+    empty = {
+        "completed_package_count": 0,
+        "failed_package_count": 0,
+        "downloaded_bytes": 0,
+        "sources": [],
+    }
+    assert response.get_json() == {"24h": empty, "7d": empty}
