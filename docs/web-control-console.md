@@ -498,12 +498,13 @@ Keyword monitor routes:
 - `GET /api/package-covers/stats`: `{"ok","none","gone","error","pending_packages"}`. `POST /api/package-covers/backfill` (CSRF, empty body): starts a background pass fetching every missing cover, `202 {"started":bool}`.
 - `GET /api/package-exclusions` / `PUT /api/package-exclusions` (CSRF): the "not wanted" list. PUT body `{"source":"18x","folders":["<RN folder name>",...],"package_ids":[...]}` replaces that source's whole list (empty lists clear it) and answers `{"source","folders","package_ids","matched_package_ids"}`. Packages on the list (matched by id, or by download folder name) never get a download batch: `POST .../download-batch`, `POST /api/packages/download-batches` and `POST /api/channel-libraries/<id>/download-batches` answer `409 package_excluded`; keyword monitors skip them silently. `GET /api/packages` items carry `excluded`. Batches already created are not cancelled.
   「不要」名单的匹配规则（两种写法可以混着发，旧的只发 `folders` 的请求照常有效）：
-  - `package_ids`：只挡这个编号的包，同标题的别的包不受影响。包的第一条消息变了、旧编号作废由新包接替时，新包继续被挡。
-  - `folders` 里带编号前缀的名字（`<起始消息或帖子编号>-<标题>`）：能对上某个包就只挡那个包（同样跟随接替它的新包）；对不上任何包时退回按名字比。
+  - `package_ids`：只挡这个编号的包，同标题的别的包不受影响。
+  - 编号作废后（频道包的第一条消息变了、被合并或消失）按同一个频道库里的消息范围找接替它的包，不看 `superseded_by_package_id`：新包的起点落在旧包范围内就算接替，继续挡，拆成几段的各段都挡；旧包被并进起点更靠前的包时，标题相同才挡，标题不同放行；范围不重叠的不算。评论区的包按帖子定编号，没有接替一说。找不到接替包的旧编号等于没对上。
+  - `folders` 里带编号前缀的名字（`<起始消息或帖子编号>-<标题>`）：能对上某个包就只挡那个包（同样按上一条找接替包）；对不上任何包，或对上的包已作废又没有接替包时，退回按名字比。
   - `folders` 里的纯标题：认不出是哪个包，所有同标题的包都挡。要避免误挡请发 `package_ids`。
   - 失败批次的重试（手动重试、监控组重试、网络故障自动重试）会跳过名单里的包，包保持失败状态，日志里有一条 `retry skips not-wanted packages`。
-  - `matched_package_ids` 是名单实际对上的包（含接替的新包）。发出的编号不在其中，说明这个编号在下载器里已经不存在（例如频道库删掉重加后全部重新编号），调用方应改发文件夹名。
-  - 没盖住的：一个包被拆成两个时，后半截是全新编号，不会被挡；已经在排队或下载中的批次不取消。
+  - `matched_package_ids` 是名单实际对上的包（含接替的新包）。发出的编号不在其中，说明这个编号在下载器里已经不存在，或已作废且没有接替包（例如包消失、频道库删掉重加后全部重新编号），调用方应改发文件夹名。
+  - 没盖住的：一个包被拆成两个而前半截沿用旧编号时，后半截是全新编号，不会被挡；已经在排队或下载中的批次不取消。
 - `GET|POST /api/keyword-monitor-groups`.
 - `GET|PUT|DELETE /api/keyword-monitor-groups/<group_id>`.
 - `GET /api/keyword-monitor-groups/<group_id>/history`.

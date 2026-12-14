@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from pyrogram import errors
 
-from module.channel_library_store import PackageExcludedError
+from module.channel_library_store import ChannelLibraryStore, PackageExcludedError
 from module.package_covers import package_folder_names, sniff_image_mime
 from tests.module.test_channel_library_web import (  # noqa: F401  (web_env 是夹具)
     create_library,
@@ -15,6 +15,12 @@ from tests.module.test_channel_library_web import (  # noqa: F401  (web_env 是�
     insert_package,
     insert_package_item,
     web_env,
+)
+from tests.module.test_channel_library_workflow import (
+    fake_media,
+    make_running_job,
+    package_rows,
+    persist_messages,
 )
 from tests.test_channel_library_download import make_download_service
 
@@ -613,22 +619,152 @@ def test_folder_that_only_looks_numbered_falls_back_to_title_match(env):
     assert blocked(env, "f1", [30]) == [30]
 
 
-@pytest.mark.parametrize(
-    "folders,package_ids", [([], [10]), (["101-Original A"], [])]
-)
-def test_exclusion_follows_the_package_that_replaced_it(env, folders, package_ids):
-    # 包 10 的第一条消息变了：旧编号作废，由包 30 接替
-    add_package(env, 30, 102, "Original A")
+# 编号作废后的接替包：用真正的重新发布流程生成新旧包，不手工改接替字段
+
+
+@pytest.fixture
+def republish(tmp_path):
+    store = ChannelLibraryStore(tmp_path / "channel_library.sqlite3")
+    store.initialize()
+    job = make_running_job(store, snapshot_max_id=6)
+    job = persist_messages(
+        store, job, [fake_media(n, None) for n in range(1, 7)], end_id=6
+    )
+
+    def publish(*layout):
+        """按 (起点, 终点, 标题) 重新划分 1～6 号消息，返回 起点 -> 包。"""
+
+        store.publish_indexed_packages(
+            job["id"],
+            6,
+            1,
+            [
+                {
+                    "start_message_id": start,
+                    "end_message_id": end,
+                    "title": title,
+                    "published_at": None,
+                    "boundary_status": "stable",
+                    "media_count": end - start + 1,
+                    "known_total_size": 0,
+                    "unknown_size_count": 0,
+                    "items": [
+                        {
+                            "message_id": n,
+                            "ordinal": n - start,
+                            "media_type": "video",
+                            "caption_for_naming": None,
+                            "original_caption": None,
+                            "inherited_caption": False,
+                        }
+                        for n in range(start, end + 1)
+                    ],
+                }
+                for start, end, title in layout
+            ],
+        )
+        return {
+            row["start_message_id"]: row
+            for row in package_rows(store, job["library_id"])
+            if row["boundary_status"] != "superseded"
+        }
+
+    return SimpleNamespace(store=store, publish=publish)
+
+
+def excluded_starts(env, packages):
+    wanted = set(env.store.excluded_among(packages.values()))
+    return sorted(start for start, row in packages.items() if row["id"] in wanted)
+
+
+@pytest.mark.parametrize("by_folder", [False, True])
+def test_first_message_deleted_blocks_the_new_package_not_the_previous(
+    republish, by_folder
+):
+    env = republish
+    old = env.publish((1, 2, "Alpha"), (3, 4, "Bravo"), (5, 6, "Charlie"))
+    if by_folder:
+        env.store.replace_package_exclusions("18x", ["3-Bravo"], [])
+    else:
+        env.store.replace_package_exclusions("18x", [], [old[3]["id"]])
+
+    new = env.publish((1, 2, "Alpha"), (4, 4, "Bravo"), (5, 6, "Charlie"))
+
+    assert new[4]["id"] != old[3]["id"]
+    assert excluded_starts(env, new) == [4]
+    assert env.store.excluded_package_ids_for_source("18x") == {
+        old[3]["id"], new[4]["id"],
+    }
+
+
+def test_vanished_package_blocks_nothing_and_is_not_reported_as_matched(republish):
+    env = republish
+    old = env.publish((1, 2, "Alpha"), (3, 4, "Bravo"), (5, 6, "Charlie"))
+
+    new = env.publish((1, 2, "Alpha"), (5, 6, "Charlie"))
+    result = env.store.replace_package_exclusions("18x", [], [old[3]["id"]])
+
+    assert excluded_starts(env, new) == []
+    assert result["matched_package_ids"] == []
+
+
+def test_numbered_folder_naming_a_vanished_package_falls_back_to_title(republish):
+    env = republish
+    env.publish((1, 2, "Alpha"), (3, 4, "Bravo"), (5, 6, "Bravo"))
+    env.store.replace_package_exclusions("18x", ["3-Bravo"], [])
+
+    # 3 号起的包消失后，这个名字认不出包了：不误挡前一个包，也不按标题连带
+    new = env.publish((1, 2, "Alpha"), (5, 6, "Bravo"))
+    assert excluded_starts(env, new) == []
+
+    # 纯标题照旧全挡
+    env.store.replace_package_exclusions("18x", ["Bravo"], [])
+    assert excluded_starts(env, new) == [5]
+
+
+def test_merge_into_differently_titled_package_is_not_blocked(republish):
+    env = republish
+    old = env.publish((1, 2, "Alpha"), (3, 4, "Bravo"), (5, 6, "Charlie"))
+    env.store.replace_package_exclusions("18x", [], [old[3]["id"]])
+
+    new = env.publish((1, 4, "Alpha"), (5, 6, "Charlie"))
+
+    assert excluded_starts(env, new) == []
+    assert env.store.excluded_package_ids_for_source("18x") == set()
+
+
+def test_merge_into_same_titled_package_stays_blocked(republish):
+    env = republish
+    old = env.publish((1, 2, "Bravo"), (3, 4, "Bravo"), (5, 6, "Charlie"))
+    env.store.replace_package_exclusions("18x", [], [old[3]["id"]])
+
+    new = env.publish((1, 4, "Bravo"), (5, 6, "Charlie"))
+
+    assert excluded_starts(env, new) == [1]
+
+
+def test_retired_package_split_into_pieces_blocks_every_piece(republish):
+    env = republish
+    old = env.publish((1, 2, "Alpha"), (3, 6, "Bravo"))
+    env.store.replace_package_exclusions("18x", [], [old[3]["id"]])
+
+    new = env.publish((1, 2, "Alpha"), (4, 4, "Bravo"), (5, 6, "Delta"))
+
+    assert excluded_starts(env, new) == [4, 5]
+
+
+def test_retired_comment_package_has_no_replacement(env):
+    add_package(env, 50, -900, "Post T", post_id=900)
     with env.store.connect() as connection:
         connection.execute(
-            "UPDATE channel_packages SET boundary_status = 'superseded', "
-            "superseded_by_package_id = 30 WHERE id = 10"
+            "UPDATE channel_packages SET package_kind = 'comment', "
+            "boundary_status = 'superseded' WHERE id = 50"
         )
-    result = env.store.replace_package_exclusions("18x", folders, package_ids)
 
-    assert result["matched_package_ids"] == [10, 30]
-    assert blocked(env, "r1", [30]) == [30]
-    assert blocked(env, "r2", [20]) == []
+    result = env.store.replace_package_exclusions("18x", [], [50])
+
+    assert result["matched_package_ids"] == []
+    assert blocked(env, "c1", [10, 20]) == []
 
 
 def fail_batch(env, batch_id):

@@ -378,8 +378,9 @@ class PackageCoverMixin:
     def _exclusion_index(self, connection, source: Optional[str] = None):
         """返回（只能按名字比的文件夹名，名单里的包编号）。
 
-        带编号前缀、能对上某个包的文件夹名在这里换成那个包的编号；
-        编号作废后由新包接替的，新包也算在名单里。
+        带编号前缀、能对上某个包的文件夹名在这里换成那个包的编号。
+        编号已作废的包换成真正接替它的包（见 _replacement_ids）；找不到接替包的
+        不进结果：编号等于没对上，文件夹名退回按名字比。
         """
 
         sql = "SELECT kind, value FROM package_exclusions"
@@ -388,28 +389,27 @@ class PackageCoverMixin:
             sql += " WHERE source = ?"
             params = (source,)
         folders: set[str] = set()
-        ids: set[int] = set()
+        listed: set[int] = set()
         for row in connection.execute(sql, params).fetchall():
             if row["kind"] == EXCLUSION_KIND_FOLDER:
                 folders.add(row["value"])
             else:
-                ids.add(int(row["value"]))
-        if not folders and not ids:
-            return folders, ids
+                listed.add(int(row["value"]))
+        if not folders and not listed:
+            return folders, listed
 
         numbered: dict[int, set[str]] = {}
         for folder in folders:
             match = _NUMBERED_FOLDER.match(folder)
             if match:
                 numbered.setdefault(int(match.group(1)), set()).add(folder)
-        successors: dict[int, int] = {}
-        recognized: set[str] = set()
-        for row in connection.execute(
-            "SELECT id, title, start_message_id, source_post_id, "
-            "superseded_by_package_id FROM channel_packages"
-        ):
-            if row["superseded_by_package_id"] is not None:
-                successors[int(row["id"])] = int(row["superseded_by_package_id"])
+        rows = connection.execute(
+            "SELECT id, library_id, package_kind, title, start_message_id, "
+            "end_message_id, source_post_id, boundary_status FROM channel_packages"
+        ).fetchall()
+        by_id = {int(row["id"]): row for row in rows}
+        named: dict[int, set[str]] = {}
+        for row in rows:
             for number in (row["start_message_id"], row["source_post_id"]):
                 names = numbered.get(number) if number is not None else None
                 if not names:
@@ -419,15 +419,57 @@ class PackageCoverMixin:
                 )
                 name = f"{int(number)}-{title}"
                 if name in names:
-                    ids.add(int(row["id"]))
-                    recognized.add(name)
-        pending = list(ids)
-        while pending:
-            successor = successors.get(pending.pop())
-            if successor is not None and successor not in ids:
-                ids.add(successor)
-                pending.append(successor)
+                    named.setdefault(int(row["id"]), set()).add(name)
+
+        ids: set[int] = set()
+        recognized: set[str] = set()
+        for package_id in listed | set(named):
+            row = by_id.get(package_id)
+            if row is None:
+                continue
+            if row["boundary_status"] == "superseded":
+                blocked = self._replacement_ids(row, rows)
+                if not blocked:
+                    continue
+                blocked.add(package_id)
+            else:
+                blocked = {package_id}
+            ids |= blocked
+            recognized |= named.get(package_id, set())
         return folders - recognized, ids
+
+    @staticmethod
+    def _replacement_ids(old, rows) -> set[int]:
+        """编号已作废的频道包，现在由同一个频道库里的哪些包接替。
+
+        按消息范围认，不看 superseded_by_package_id（它在包消失或第一条消息被删时
+        指向前面不相干的包）：
+        - 新包的起点落在旧包范围内：算接替，拆成几段的各段都算；
+        - 旧包被并进起点更靠前的包：标题相同才算；
+        - 范围不重叠：不算。
+        评论区的包按帖子定编号，帖子不会换，没有接替一说。
+        """
+
+        if old["package_kind"] != "channel":
+            return set()
+        old_start = int(old["start_message_id"])
+        old_end = int(old["end_message_id"])
+        old_title = clean_segment(old["title"], "", 60)
+        found: set[int] = set()
+        for row in rows:
+            if (
+                row["library_id"] != old["library_id"]
+                or row["package_kind"] != "channel"
+                or row["boundary_status"] == "superseded"
+            ):
+                continue
+            start = int(row["start_message_id"])
+            if old_start <= start <= old_end or (
+                start < old_start <= int(row["end_message_id"])
+                and clean_segment(row["title"], "", 60) == old_title
+            ):
+                found.add(int(row["id"]))
+        return found
 
     def excluded_among(
         self, packages: Iterable[Mapping[str, Any]]
