@@ -770,6 +770,20 @@ class TaskStateStore:
                 if str(message_id) in task.files
             }
 
+    def latest_file_status(self, save_path: str) -> Optional[str]:
+        """任务历史里最近一次处理这个本地路径的文件状态；没有记录返回 None。"""
+
+        with self._lock:
+            matches = [
+                item
+                for task in (*self._active.values(), *self._completed.values())
+                for item in task.files.values()
+                if item.save_path == save_path
+            ]
+            if not matches:
+                return None
+            return max(matches, key=lambda item: item.updated_at).status
+
     def remove_task(self, task_id: Any) -> bool:
         task_key = str(task_id)
         with self._lock:

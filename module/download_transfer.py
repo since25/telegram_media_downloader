@@ -18,6 +18,7 @@ from module.flood_wait import (
     flood_wait_listener,
     flood_wait_seconds,
 )
+from module.task_state import FileStatus, get_task_store
 from module.transfer_progress import (
     TransferKey,
     TransferProgressTracker,
@@ -215,6 +216,24 @@ class TransferRuntime:
     progress_tracker: TransferProgressTracker
 
 
+def _needs_cloud_upload(file_name: str, node, runtime: TransferRuntime) -> bool:
+    """本地已有的完整文件是否还得交给云盘上传，而不是当「已下载」跳过。
+
+    只有记录里最后一次是上传成功才跳过；查不到记录的也交给上传，
+    云盘上已有同名同大小的文件时上传只做核对、不重传。
+    """
+
+    config = getattr(runtime.app, "cloud_drive_config", None)
+    if getattr(config, "enable_upload_file", False) is not True or getattr(
+        node, "upload_telegram_chat_id", None
+    ):
+        return False
+    # 传完就删的配置下，还留在本地的就是没传上去的
+    if getattr(config, "after_upload_file_delete", False) is True:
+        return True
+    return get_task_store().latest_file_status(file_name) != FileStatus.UPLOADED
+
+
 async def watch_stall(
     key: TransferKey,
     message_id: int,
@@ -269,8 +288,7 @@ async def transfer_media(
     task_start_time = time.time()
     media_size = 0
     media = None
-    # 上传成功后本地文件会删掉，还留着的就是上次没传上去的。补下时直接拿来上传，
-    # 否则会当成「已下载」跳过，文件永远到不了云盘。
+    # 没传上云盘的本地完整文件要直接上传，否则会当成「已下载」跳过、记成完成。
     upload_existing = getattr(node, "upload_existing_files", False) is True
 
     try:
@@ -321,6 +339,9 @@ async def transfer_media(
 
             if not runtime.can_download(media_type, file_formats, file_format):
                 return DownloadStatus.SkipDownload, None
+            upload_existing = upload_existing or _needs_cloud_upload(
+                file_name, node, runtime
+            )
             if runtime.is_file(file_name):
                 local_size = os.path.getsize(file_name)
                 if local_size == media_size and upload_existing:
