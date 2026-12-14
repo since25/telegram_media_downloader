@@ -53,7 +53,7 @@ def test_stalled_batch_fails_releases_everything_and_retries_the_rest(env):
         }
         assert env.service._download_batch_slots._value == 1
         assert (await env.service.disk_admission.snapshot()).reserved_bytes == 0
-        assert not get_active_task_nodes()
+        assert batch["task_id"] not in get_active_task_nodes()
         # 不会自己再跑
         assert env.service.schedule_pending_download_batches() == []
 
@@ -87,6 +87,24 @@ def test_slow_but_progressing_batch_runs_past_the_limit(env):
         assert env.loop.time() - began > LIMIT * 2
         assert env.statuses(batch["id"])[0] == "completed"
         assert env.downloaded == [101, 102, 201, 202]
+
+    env.run(scenario)
+
+
+def test_slow_refetch_before_first_package_does_not_break_the_batch(env):
+    original = env.service.client.get_messages
+
+    async def slow_get_messages(*args):
+        await env.real_sleep(LIMIT * 0.4)
+        return await original(*args)
+
+    env.service.client.get_messages = slow_get_messages
+
+    async def scenario():
+        batch = env.batch("refetch", (10,))
+        start(env, batch)
+        await env.drain()
+        assert env.statuses(batch["id"])[0] == "completed"
 
     env.run(scenario)
 

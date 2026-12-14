@@ -1029,7 +1029,13 @@ class ChannelLibraryService:
                 header = header or self.store.get_download_batch_header(batch_id)
                 if header is None:
                     continue
-                current, waiting = self._batch_activity(batch_id, header["task_id"])
+                try:
+                    current, waiting = self._batch_activity(
+                        batch_id, header["task_id"]
+                    )
+                except Exception:  # noqa: BLE001 - 检查出错不能打断正常下载
+                    LOGGER.exception("Unable to check progress of batch %s", batch_id)
+                    continue
                 if waiting or current != activity:
                     activity, since = current, loop.time()
                 elif loop.time() - since >= self.batch_timeout_sec:
@@ -1066,7 +1072,8 @@ class ChannelLibraryService:
             or get_download_state() == DownloadState.StopDownload
         )
         return (
-            node.replay_message,
+            # 第一个包回查完之前节点上还没有这个字段
+            getattr(node, "replay_message", None),
             node.success_download_task,
             node.failed_download_task,
             node.skip_download_task,
@@ -1923,6 +1930,7 @@ class ChannelLibraryService:
         )
         node.client = self.client
         node.preserve_task_identity = True
+        node.completed_file_skip_message_ids = set()
         # 开了「上传后删本地」时，本地还留着的完整文件就是没传上去的（重启打断、上次失败），
         # 要直接上传；没开时已传过的也会留在本地，不能据此重传。
         drive_config = getattr(self.app, "cloud_drive_config", None)
