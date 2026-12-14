@@ -64,6 +64,7 @@ class TelegramActivityGate:
         self._waiting_downloads = 0
         self._active_downloads = 0
         self._scan_active = False
+        self._scan_blocks_downloads = False
 
     @property
     def owner_loop(self) -> Optional[asyncio.AbstractEventLoop]:
@@ -118,7 +119,7 @@ class TelegramActivityGate:
 
             try:
                 await self._condition.wait_for(
-                    lambda: not self._scan_active
+                    lambda: not self._scan_blocks_downloads
                     or intent._state != DownloadIntent._WAITING
                 )
             except BaseException:
@@ -137,17 +138,37 @@ class TelegramActivityGate:
             intent._state = DownloadIntent._ACTIVE
             return intent
 
-    async def acquire_scan(self) -> ActivityPermit:
-        """Acquire the single scan slot after all download activity is idle."""
+    async def acquire_scan(self, *, during_downloads: bool = False) -> ActivityPermit:
+        """Acquire the single scan slot.
+
+        By default this waits until all download activity is idle and holds back
+        new downloads while the permit is held. With ``during_downloads`` it only
+        waits for the scan slot and leaves downloads completely unaffected.
+        """
 
         self._bind_owner_loop()
         async with self._condition:
             await self._condition.wait_for(
                 lambda: not self._scan_active
-                and self._waiting_downloads == 0
-                and self._active_downloads == 0
+                and (
+                    during_downloads
+                    or (self._waiting_downloads == 0 and self._active_downloads == 0)
+                )
             )
             self._scan_active = True
+            self._scan_blocks_downloads = not during_downloads
+            return ActivityPermit(self)
+
+    async def acquire_scan_if_idle(self) -> Optional[ActivityPermit]:
+        """Like ``acquire_scan``, but return ``None`` instead of waiting for downloads."""
+
+        self._bind_owner_loop()
+        async with self._condition:
+            await self._condition.wait_for(lambda: not self._scan_active)
+            if self._waiting_downloads or self._active_downloads:
+                return None
+            self._scan_active = True
+            self._scan_blocks_downloads = True
             return ActivityPermit(self)
 
     def _release_download(self, intent: DownloadIntent) -> None:
@@ -177,6 +198,7 @@ class TelegramActivityGate:
         async def release_scan() -> None:
             async with self._condition:
                 self._scan_active = False
+                self._scan_blocks_downloads = False
                 self._condition.notify_all()
 
         loop.create_task(release_scan())
@@ -190,16 +212,6 @@ class TelegramActivityGate:
             yield intent
         finally:
             await intent.release_and_wait()
-
-    @asynccontextmanager
-    async def scan_permit(self) -> AsyncIterator[ActivityPermit]:
-        """Hold the exclusive low-priority scan permit."""
-
-        permit = await self.acquire_scan()
-        try:
-            yield permit
-        finally:
-            permit.release()
 
     async def has_download_activity(self) -> bool:
         """Return whether a download is queued or currently using Telegram."""

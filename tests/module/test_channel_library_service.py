@@ -437,7 +437,7 @@ async def test_scheduled_incremental_marks_private_channel_and_clears_on_recover
 
 
 @async_test
-async def test_scheduled_incremental_sweep_yields_to_any_recoverable_full_scan(
+async def test_scheduled_incremental_sweep_skips_only_the_channel_being_rescanned(
     tmp_path,
 ):
     service, first, _sleep = make_service(tmp_path)
@@ -451,12 +451,12 @@ async def test_scheduled_incremental_sweep_yields_to_any_recoverable_full_scan(
 
     queued = await service.queue_scheduled_incrementals()
 
-    assert queued == []
-    assert service.store.get_latest_job(first["id"])["kind"] == "full"
+    assert [job["library_id"] for job in queued] == [first["id"]]
+    assert service.store.get_latest_job(second["id"])["kind"] == "full"
 
 
 @async_test
-async def test_scheduled_incremental_stops_after_new_full_scan_appears(
+async def test_scheduled_incremental_continues_after_new_full_scan_appears(
     tmp_path, monkeypatch
 ):
     service, first, _sleep = make_service(tmp_path)
@@ -474,15 +474,15 @@ async def test_scheduled_incremental_stops_after_new_full_scan_appears(
 
     async def queue_then_add_full(library_id, *, skip_if_unchanged=False):
         job = await original_queue(library_id, skip_if_unchanged=skip_if_unchanged)
-        service.store.create_scan_job(third["id"], "full", 1, 50)
+        if service.store.get_latest_job(third["id"]) is None:
+            service.store.create_scan_job(third["id"], "full", 1, 50)
         return job
 
     monkeypatch.setattr(service, "queue_incremental", queue_then_add_full)
 
     queued = await service.queue_scheduled_incrementals()
 
-    assert [job["library_id"] for job in queued] == [first["id"]]
-    assert service.store.get_latest_job(second["id"])["kind"] == "full"
+    assert [job["library_id"] for job in queued] == [first["id"], second["id"]]
     assert service.store.get_latest_job(third["id"])["kind"] == "full"
 
 
@@ -1646,7 +1646,7 @@ async def test_manual_incremental_sweep_reports_queued_channels(tmp_path):
 
 
 @async_test
-async def test_manual_incremental_sweep_reports_blocked_full_scan(tmp_path):
+async def test_manual_incremental_sweep_is_not_blocked_by_full_scan(tmp_path):
     service, first, _sleep = make_service(tmp_path)
     finish_full_scan(service, first, snapshot_max=40)
     second, _ = service.store.create_or_get_library(
@@ -1658,7 +1658,8 @@ async def test_manual_incremental_sweep_reports_blocked_full_scan(tmp_path):
 
     result = await service.run_incremental_sweep_now()
 
-    assert result == {"queued": [], "blocked": True}
+    assert result["blocked"] is False
+    assert [job["library_id"] for job in result["queued"]] == [first["id"]]
 
 
 @async_test
@@ -1916,3 +1917,277 @@ async def test_shutdown_suppresses_the_auto_retry(tmp_path):
 
     assert service._auto_retry_transient_batch(batch_id) is False
     assert scheduled == []
+
+
+# ---- 下载一直在跑时的扫描插队 ----
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+async def wait_for_condition(condition, timeout=5):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "condition not reached"
+        await asyncio.sleep(0.005)
+
+
+def add_scanned_library(service, chat_id, name):
+    library, _ = service.store.create_or_get_library(
+        chat_id, "channel", name, name, f"https://t.me/{name}/1"
+    )
+    finish_full_scan(service, library, snapshot_max=40)
+    return library
+
+
+@async_test
+async def test_incrementals_finish_while_downloads_never_stop(tmp_path):
+    service, first, _sleep = make_service(tmp_path)
+    finish_full_scan(service, first, snapshot_max=40)
+    second = add_scanned_library(service, -1002, "two")
+    third, _ = service.store.create_or_get_library(
+        -1003, "channel", "three", "Three", "https://t.me/three/1"
+    )
+    full = service.store.create_scan_job(third["id"], "full", 1, 500)
+    service.client.latest_message_id = 45
+    service.download_scan_interval_sec = 0.02
+    service.download_scan_requests = 3
+    download = await service.gate.acquire_download()
+    await service.start()
+
+    result = await asyncio.wait_for(service.run_incremental_sweep_now(), 5)
+
+    queued = result["queued"]
+    assert result["blocked"] is False
+    assert [job["library_id"] for job in queued] == [first["id"], second["id"]]
+    await wait_for_condition(
+        lambda: all(
+            service.store.get_job(job["id"])["status"] == "completed"
+            for job in queued
+        )
+    )
+    # 增量排在更早建的全量重扫前面；全量也在继续推进
+    await wait_for_condition(
+        lambda: service.store.get_job(full["id"])["status"] == "completed"
+    )
+    requested = service.client.requested_ids
+    assert requested.index(list(range(41, 46))) < requested.index(
+        list(range(451, 501))
+    )
+    assert await service.gate.has_download_activity()
+    await service.stop()
+    await download.release_and_wait()
+
+
+@async_test
+async def test_inserted_scan_stops_at_quota_and_never_holds_downloads(tmp_path):
+    client = BlockingClient()
+    service, library, _sleep = make_service(tmp_path, client=client)
+    clock = FakeClock()
+    service.clock = clock
+    service.download_scan_interval_sec = 0.01
+    service.download_scan_requests = 3
+    job = service.store.create_scan_job(library["id"], "full", 1, 500)
+    download = await service.gate.acquire_download()
+
+    parked = asyncio.create_task(service._run_job(job))
+    await wait_for_condition(
+        lambda: service.store.get_job(job["id"])["status"] == "auto_paused_download"
+    )
+    assert client.requested_ids == []
+    clock.now = 1.0
+    await asyncio.wait_for(parked, 5)
+    assert service.store.get_job(job["id"])["status"] == "queued"
+
+    scan = asyncio.create_task(service._run_job(service.store.get_job(job["id"])))
+    await asyncio.wait_for(client.request_started.wait(), 5)
+    # 扫描请求还没返回，新下载照样能开始
+    another = await asyncio.wait_for(service.gate.acquire_download(), 1)
+    await another.release_and_wait()
+    client.release_request.set()
+    await wait_for_condition(
+        lambda: service.store.get_job(job["id"])["status"] == "auto_paused_download"
+    )
+    assert len(client.requested_ids) == 3
+    assert service.store.get_job(job["id"])["next_message_id"] == 151
+
+    await download.release_and_wait()
+    await asyncio.wait_for(scan, 5)
+    assert service.store.get_job(job["id"])["status"] == "queued"
+
+
+@async_test
+async def test_no_scan_is_inserted_while_rate_limited(tmp_path):
+    service, first, _sleep = make_service(tmp_path)
+    finish_full_scan(service, first, snapshot_max=40)
+    second, _ = service.store.create_or_get_library(
+        -1002, "channel", "two", "Two", "https://t.me/two/1"
+    )
+    full = service.store.create_scan_job(second["id"], "full", 1, 100)
+    service.client.failures = [errors.FloodWait(value=60)]
+    service.client.latest_message_id = 45
+    service.owner_loop = asyncio.get_running_loop()
+    service.download_scan_interval_sec = 0.01
+    download = await service.gate.acquire_download()
+    parked = asyncio.create_task(service._run_job(full))
+    await asyncio.wait_for(parked, 5)
+    await service._run_job(service.store.get_job(full["id"]))
+    assert service.store.get_job(full["id"])["status"] == "waiting_rate_limit"
+    history_calls = len(service.client.call_loops)
+
+    sweep = asyncio.create_task(service.queue_scheduled_incrementals())
+    await asyncio.sleep(0.1)
+
+    assert not sweep.done()
+    assert len(service.client.call_loops) == history_calls
+    sweep.cancel()
+    await asyncio.gather(sweep, return_exceptions=True)
+    await download.release_and_wait()
+
+
+@async_test
+async def test_full_scan_steps_aside_for_queued_incremental(tmp_path):
+    service, first, _sleep = make_service(tmp_path)
+    finish_full_scan(service, first, snapshot_max=40)
+    second, _ = service.store.create_or_get_library(
+        -1002, "channel", "two", "Two", "https://t.me/two/1"
+    )
+    full = service.store.create_scan_job(second["id"], "full", 1, 150)
+    incrementals = []
+
+    def queue_incremental_once():
+        if not incrementals:
+            incrementals.append(
+                service.store.create_scan_job(first["id"], "incremental", 41, 45)
+            )
+
+    service.client.on_request = queue_incremental_once
+
+    await service._run_job(full)
+
+    current = service.store.get_job(full["id"])
+    assert current["status"] == "queued"
+    assert current["next_message_id"] == 51
+    assert service.store.claim_next_job()["id"] == incrementals[0]["id"]
+
+
+@async_test
+async def test_scan_parked_for_downloads_resumes_after_restart(tmp_path):
+    service, library, _sleep = make_service(tmp_path)
+    service.download_scan_interval_sec = 0.01
+    service.download_scan_requests = 2
+    job = service.store.create_scan_job(library["id"], "full", 1, 200)
+    download = await service.gate.acquire_download()
+    await service.start()
+    await wait_for_condition(
+        lambda: service.store.get_job(job["id"])["fetched_through_message_id"] >= 50
+    )
+    service.download_scan_interval_sec = 3600
+    service._scan_requests_left = 0
+    service._next_scan_window_at = service.clock() + 3600
+    await wait_for_condition(
+        lambda: service.store.get_job(job["id"])["status"] == "auto_paused_download"
+    )
+    await asyncio.wait_for(service.stop(), 5)
+    await download.release_and_wait()
+    checkpoint = service.store.get_job(job["id"])["next_message_id"]
+    assert 1 < checkpoint <= 200
+
+    client = FakeClient()
+    restarted = ChannelLibraryService(
+        SimpleNamespace(loop=asyncio.get_running_loop()),
+        client,
+        service.store,
+        service.config,
+        SleepRecorder(),
+        lambda low, _high: low,
+    )
+    restarted.gate = TelegramActivityGate()
+    await restarted.start()
+    await wait_for_condition(
+        lambda: service.store.get_job(job["id"])["status"] == "completed"
+    )
+    assert client.requested_ids[0][0] == checkpoint
+    await restarted.stop()
+
+
+@async_test
+async def test_publication_of_downloading_package_does_not_hold_other_channels(
+    tmp_path, monkeypatch
+):
+    service, first, _sleep = make_service(tmp_path)
+    second = add_scanned_library(service, -1002, "two")
+    finish_full_scan(service, first, snapshot_max=40)
+    blocked = service.store.create_scan_job(first["id"], "incremental", 41, 45)
+    other = service.store.create_scan_job(second["id"], "incremental", 41, 45)
+    original = service.indexer.index_through
+
+    def index_through(store, job, *args, **kwargs):
+        if job["library_id"] == first["id"]:
+            return SimpleNamespace(publication_deferred=True)
+        return original(store, job, *args, **kwargs)
+
+    monkeypatch.setattr(service.indexer, "index_through", index_through)
+    service.download_scan_interval_sec = 0.02
+    download = await service.gate.acquire_download()
+    await service.start()
+
+    await wait_for_condition(
+        lambda: service.store.get_job(other["id"])["status"] == "completed"
+    )
+
+    assert service.store.get_job(blocked["id"])["status"] != "completed"
+    await asyncio.wait_for(service.stop(), 5)
+    await download.release_and_wait()
+
+
+@async_test
+async def test_comment_fetching_split_across_windows_still_finishes(tmp_path):
+    class PostClient(FakeClient):
+        async def get_messages(self, chat_id, message_ids):
+            self.requested_ids.append(list(message_ids))
+            posts = []
+            for message_id in message_ids:
+                post = fake_media(message_id, "post")
+                post.text = "post"
+                post.media = None
+                post.video = None
+                post.replies = SimpleNamespace(comments=5)
+                posts.append(post)
+            return posts
+
+    fetched_posts = []
+
+    async def fake_scan_post_comments(_client, chat_id, post_id, _expected):
+        # 取到的评论数一直对不上主帖显示的数量
+        fetched_posts.append(post_id)
+        return SimpleNamespace(
+            discussion_group_id=-2001, comments=[], failed_comment_ids=[]
+        )
+
+    client = PostClient()
+    service, library, _sleep = make_service(tmp_path, client=client)
+    service.operations = SimpleNamespace(scan_post_comments=fake_scan_post_comments)
+    with service.store.connect() as connection:
+        connection.execute(
+            "UPDATE channel_libraries SET scan_mode = 'comments' WHERE id = ?",
+            (library["id"],),
+        )
+    job = service.store.create_scan_job(library["id"], "full", 1, 5)
+    service.download_scan_interval_sec = 0.01
+    service.download_scan_requests = 3
+    download = await service.gate.acquire_download()
+    await service.start()
+
+    await wait_for_condition(
+        lambda: service.store.get_job(job["id"])["status"] == "completed"
+    )
+
+    assert fetched_posts == [1, 2, 3, 4, 5]
+    await service.stop()
+    await download.release_and_wait()

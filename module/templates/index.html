@@ -1526,10 +1526,7 @@
         );
         status.dataset.tone = 'active';
         if (result.pending){
-          status.textContent = '已触发 · 频道较多，仍在后台逐个检查，稍后查看列表';
-        } else if (result.blocked){
-          status.dataset.tone = 'muted';
-          status.textContent = '本次未排任何频道 · 有全量扫描尚未结束';
+          status.textContent = '已触发 · 仍在后台逐个检查，稍后查看列表';
         } else if (!result.queued){
           status.dataset.tone = 'muted';
           status.textContent = '本次没有频道需要增量扫描';

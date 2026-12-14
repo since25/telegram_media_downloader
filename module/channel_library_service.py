@@ -11,6 +11,7 @@ import random
 import threading
 import time
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Callable, Optional, Sequence
@@ -70,6 +71,10 @@ LOGGER = logging.getLogger(__name__)
 _SERVICE_OWNER_LOCK = threading.Lock()
 _SERVICE_OWNERS: dict[str, Any] = {}
 _DOWNLOAD_BATCH_RUNNER_LOCK = threading.Lock()
+# 下载一直在跑时，扫描每隔这么久插进去一次，每次最多发这么多个请求（不挡下载）。
+# 请求之间仍按原有扫描间隔；10 个请求最多占几十秒，一小时 120 个，够各频道增量扫完。
+DOWNLOAD_SCAN_INTERVAL_SEC = 300.0
+DOWNLOAD_SCAN_REQUESTS = 10
 # 刷新重试的退避基数（秒），第 N 次重试等待 N 倍。
 REFETCH_RETRY_BACKOFF_SEC = 5.0
 # 可以自动重试一次的失败原因：都是网络瞬时故障，不是内容本身有问题。
@@ -158,6 +163,18 @@ def _package_error_code(status: str) -> Optional[str]:
 PACKAGE_EXCEEDS_DISK_CAPACITY = "package_exceeds_disk_capacity"
 
 
+class _ScanPostponed(Exception):
+    """扫描任务暂时做不下去，先让位，断点保留。"""
+
+
+class _ScanTurnUnavailable(_ScanPostponed):
+    """下载在跑，还没轮到扫描插队。"""
+
+
+class _PublicationDeferred(_ScanPostponed):
+    """要改的资源包正在下载，暂时不能发布。"""
+
+
 class _BatchTimeout(Exception):
     """Internal marker for a batch that exceeded its execution deadline."""
 
@@ -199,6 +216,16 @@ class ChannelLibraryService:
         self._stopping = False
         self._telegram_request_active = False
         self._telegram_request_finished: Optional[asyncio.Event] = None
+        self.clock = time.monotonic
+        self.download_scan_interval_sec = DOWNLOAD_SCAN_INTERVAL_SEC
+        self.download_scan_requests = DOWNLOAD_SCAN_REQUESTS
+        self._scan_requests_left = 0
+        self._next_scan_window_at: Optional[float] = None
+        self._flood_until = 0.0
+        self._priority_scan_waiters = 0
+        self._deferred_jobs: dict[int, float] = {}
+        # 本任务里已经取过评论的主帖，让位后接着做时不再重复取
+        self._fetched_comment_posts: dict[int, set[tuple[int, int]]] = {}
         self._ownership_key: Optional[str] = None
         self._shutdown_task: Optional[asyncio.Task[None]] = None
         self._running_download_batch_ids: set[int] = set()
@@ -1936,7 +1963,7 @@ class ChannelLibraryService:
 
         while not self._stopping:
             self.store.recover_interrupted_jobs()
-            job = self.store.claim_next_job()
+            job = self.store.claim_next_job(exclude_ids=await self._deferred_job_ids())
             if job is not None:
                 try:
                     await self._run_job(job)
@@ -1958,15 +1985,144 @@ class ChannelLibraryService:
         if self._wake_event is None:
             return
         self._wake_event.clear()
+        timeouts = [until - self.clock() for until in self._deferred_jobs.values()]
         deadline = self.store.next_rate_limit_deadline()
-        if deadline is None:
+        if deadline is not None:
+            timeouts.append(deadline - time.time())
+        if not timeouts:
             await self._wake_event.wait()
             return
-        timeout = max(0.0, deadline - time.time())
+        timeout = max(0.0, min(timeouts))
         try:
             await asyncio.wait_for(self._wake_event.wait(), timeout)
         except asyncio.TimeoutError:
             pass
+
+    async def _deferred_job_ids(self) -> tuple[int, ...]:
+        """发布被推迟的任务；下载停了或等够一个间隔就放回来。"""
+
+        if not await self.gate.has_download_activity():
+            self._deferred_jobs.clear()
+        now = self.clock()
+        self._deferred_jobs = {
+            job_id: until
+            for job_id, until in self._deferred_jobs.items()
+            if until > now
+        }
+        return tuple(self._deferred_jobs)
+
+    def _hold_download_scans(self, flood_seconds: float = 0.0) -> None:
+        """遇到限流：清掉剩下的插队额度，限流期间和之后一个间隔内不再插队。"""
+
+        self._flood_until = max(self._flood_until, time.time() + flood_seconds)
+        self._scan_requests_left = 0
+        self._next_scan_window_at = self.clock() + self.download_scan_interval_sec
+
+    def _download_scan_delay(self) -> float:
+        """下载在跑时，还要等几秒才能插一个扫描请求；0 表示现在可以。"""
+
+        flood = max(
+            self._flood_until, self.store.next_rate_limit_deadline() or 0.0
+        ) - time.time()
+        if flood > 0:
+            self._scan_requests_left = 0
+            return flood
+        if self._scan_requests_left <= 0:
+            now = self.clock()
+            if self._next_scan_window_at is None:
+                self._next_scan_window_at = now + self.download_scan_interval_sec
+            if now < self._next_scan_window_at:
+                return self._next_scan_window_at - now
+            self._scan_requests_left = self.download_scan_requests
+            self._next_scan_window_at = now + self.download_scan_interval_sec
+        return 0.0
+
+    async def _wait_downloads_idle_for(self, seconds: float) -> None:
+        # 最多睡 1 秒就返回，调用方循环检查停机和新排进来的任务
+        try:
+            await asyncio.wait_for(
+                self.gate.wait_until_downloads_idle(), min(seconds, 1.0)
+            )
+        except asyncio.TimeoutError:
+            pass
+
+    async def _acquire_scan_turn(self, wait: bool) -> Any:
+        """取一次扫描请求的名额。
+
+        没有下载时和以前一样独占（新下载等这个请求结束）；下载在跑时按插队
+        额度放行，且不挡下载。轮不到时 wait=False 抛 _ScanTurnUnavailable。
+        """
+
+        while True:
+            if not await self.gate.has_download_activity():
+                permit = await self.gate.acquire_scan_if_idle()
+                if permit is not None:
+                    return permit
+                continue
+            delay = self._download_scan_delay()
+            if delay <= 0:
+                self._scan_requests_left -= 1
+                return await self.gate.acquire_scan(during_downloads=True)
+            if not wait or self._stopping:
+                raise _ScanTurnUnavailable
+            self._priority_scan_waiters += 1
+            try:
+                await self._wait_downloads_idle_for(delay)
+            finally:
+                self._priority_scan_waiters -= 1
+
+    @asynccontextmanager
+    async def _scan_slot(self, *, wait: bool = False):
+        permit = await self._acquire_scan_turn(wait)
+        started = self.clock()
+        try:
+            yield
+        except errors.FloodWait as error:
+            self._hold_download_scans(float(error.value or 0))
+            raise
+        finally:
+            permit.release()
+            # Pyrogram 会在请求内部自己等限流，只能从耗时看出来
+            if self.clock() - started >= SLOW_REQUEST_WARNING_SEC:
+                self._hold_download_scans()
+
+    async def _park_for_downloads(self, job_id: int) -> None:
+        """没轮到插队：任务记为让位下载，等到轮到了再放回队列。"""
+
+        job = self._get_required_job(job_id)
+        if job["status"] != "running" or self.store.consume_job_control(job_id):
+            return
+        self.store.transition_job(job_id, "auto_paused_download")
+        full = job["kind"] == "full"
+        while not self._stopping:
+            if not await self.gate.has_download_activity():
+                break
+            # 全量重扫给增量让路：有增量排着就马上交出调度器
+            if full and self.store.has_queued_priority_job(tuple(self._deferred_jobs)):
+                break
+            delay = self._download_scan_delay()
+            if full and self._priority_scan_waiters:
+                delay = max(delay, 1.0)
+            if delay <= 0:
+                break
+            await self._wait_downloads_idle_for(delay)
+        paused = self.store.get_job(job_id)
+        if paused is not None and paused["status"] == "auto_paused_download":
+            self.store.transition_job(job_id, "queued")
+            await self.wake()
+
+    async def _full_scan_steps_aside(self, job: dict) -> bool:
+        """批次边界上，全量重扫给增量和补扫让位。返回 True 表示本任务已放回队列。"""
+
+        if job["kind"] != "full":
+            return False
+        if self.store.has_queued_priority_job(tuple(self._deferred_jobs)):
+            self.store.transition_job(job["id"], "queued")
+            await self.wake()
+            return True
+        if self._priority_scan_waiters and await self.gate.has_download_activity():
+            raise _ScanTurnUnavailable
+        return False
 
     async def _run_incremental_cron(self) -> None:
         """Run the global incremental schedule without accumulating missed ticks."""
@@ -2098,13 +2254,17 @@ class ChannelLibraryService:
             raise ValueError("Incremental scan requires a finished full scan")
 
         snapshot_max = 0
-        async with self.gate.scan_permit():
+        async with self._scan_slot(wait=True):
             async for message in self.client.get_chat_history(
                 library["chat_id"], limit=1
             ):
                 if message is not None and getattr(message, "id", None) is not None:
                     snapshot_max = int(message.id)
                     break
+        # 等名额期间别的扫描可能推进过断点，重新读一次
+        library = self.store.get_library(library_id)
+        if library is None:
+            raise KeyError(f"Channel library {library_id} does not exist")
         self.store.clear_library_error(library_id)
         start_message_id = int(library["fetched_through_message_id"]) + 1
         if (
@@ -2127,40 +2287,43 @@ class ChannelLibraryService:
         """Queue new tails for every eligible channel at one global cron tick."""
 
         self._require_owner_loop()
-        if self.store.has_recoverable_full_scan():
-            LOGGER.info(
-                "Scheduled incremental scan sweep skipped while a full scan is recoverable"
-            )
-            return []
         queued = []
-        for library in self.store.list_scheduled_incremental_libraries():
-            if self.store.has_recoverable_full_scan():
-                LOGGER.info(
-                    "Scheduled incremental scan sweep yielded to a new full scan"
-                )
-                break
-            try:
-                job = await self.queue_incremental(
-                    int(library["id"]), skip_if_unchanged=True
-                )
-            except (KeyError, ValueError):
-                LOGGER.info(
-                    "Scheduled incremental scan skipped changed library %s",
-                    library["id"],
-                )
-                continue
-            except Exception as error:  # noqa: BLE001 - isolate one channel from the sweep
-                LOGGER.exception(
-                    "Scheduled incremental scan check failed for library %s",
-                    library["id"],
-                )
-                if _is_channel_unavailable(error):
-                    self.store.set_library_error(
-                        int(library["id"]), CHANNEL_UNAVAILABLE_ERROR
+        # 清扫期间全量重扫不和它抢插队额度
+        self._priority_scan_waiters += 1
+        try:
+            for index, library in enumerate(
+                self.store.list_scheduled_incremental_libraries()
+            ):
+                if index and await self.gate.has_download_activity():
+                    await self.sleep(
+                        self.random_uniform(*self._incremental_delay_range())
                     )
-                continue
-            if job is not None:
-                queued.append(job)
+                try:
+                    job = await self.queue_incremental(
+                        int(library["id"]), skip_if_unchanged=True
+                    )
+                except _ScanTurnUnavailable:
+                    break  # 服务正在停止
+                except (KeyError, ValueError):
+                    LOGGER.info(
+                        "Scheduled incremental scan skipped changed library %s",
+                        library["id"],
+                    )
+                    continue
+                except Exception as error:  # noqa: BLE001 - isolate one channel
+                    LOGGER.exception(
+                        "Scheduled incremental scan check failed for library %s",
+                        library["id"],
+                    )
+                    if _is_channel_unavailable(error):
+                        self.store.set_library_error(
+                            int(library["id"]), CHANNEL_UNAVAILABLE_ERROR
+                        )
+                    continue
+                if job is not None:
+                    queued.append(job)
+        finally:
+            self._priority_scan_waiters -= 1
         return queued
 
     def _source_access_check_due(self) -> bool:
@@ -2178,20 +2341,24 @@ class ChannelLibraryService:
         """
 
         self._require_owner_loop()
-        self._source_access_checked_at = time.time()
         for index, source in enumerate(self.store.list_discussion_sources()):
             if index:
                 await self.sleep(self.random_uniform(*self._full_delay_range()))
             library_id = int(source["library_id"])
             source_chat_id = int(source["source_chat_id"])
+            permit = await self.gate.acquire_scan_if_idle()
+            if permit is None:
+                return  # 下载在跑：下一轮定时再查，别卡住定时扫描
             try:
-                async with self.gate.scan_permit():
+                try:
                     await asyncio.wait_for(
                         self.client.get_messages(
                             source_chat_id, [int(source["message_id"])]
                         ),
                         timeout=self.refetch_timeout_sec,
                     )
+                finally:
+                    permit.release()
             except asyncio.CancelledError:
                 raise
             except Exception as error:  # noqa: BLE001 - 一个组出错不影响其他组
@@ -2212,8 +2379,11 @@ class ChannelLibraryService:
                     )
                 continue
             self.store.clear_source_error(library_id, source_chat_id)
+        self._source_access_checked_at = time.time()
 
-    async def collect_package_covers(self, limit: int = 300) -> dict:
+    async def collect_package_covers(
+        self, limit: int = 300, *, wait_for_downloads: bool = False
+    ) -> dict:
         """给还没有封面的资源包取封面：第一条视频（没有就第一张图片）的缩略图。
 
         同一个来源的消息合并成一次请求；遇到限流立刻停下，下一轮接着取。
@@ -2230,14 +2400,20 @@ class ChannelLibraryService:
         for chat_id, entries in by_chat.items():
             for start in range(0, len(entries), TELEGRAM_GET_MESSAGES_LIMIT):
                 chunk = entries[start : start + TELEGRAM_GET_MESSAGES_LIMIT]
+                permit = await self._cover_permit(wait_for_downloads)
+                if permit is None:
+                    summary["stopped"] = "downloading"
+                    return summary
                 try:
-                    async with self.gate.scan_permit():
+                    try:
                         messages = await asyncio.wait_for(
                             self.client.get_messages(
                                 chat_id, [int(e["source_message_id"]) for e in chunk]
                             ),
                             timeout=self.refetch_timeout_sec,
                         )
+                    finally:
+                        permit.release()
                 except asyncio.CancelledError:
                     raise
                 except errors.FloodWait as error:
@@ -2274,12 +2450,26 @@ class ChannelLibraryService:
                 }
                 for entry in chunk:
                     outcome = await self._store_cover(
-                        entry, by_id.get(int(entry["source_message_id"]))
+                        entry,
+                        by_id.get(int(entry["source_message_id"])),
+                        wait_for_downloads,
                     )
+                    if outcome is None:
+                        summary["stopped"] = "downloading"
+                        return summary
                     summary[outcome] += 1
         return summary
 
-    async def _store_cover(self, entry: dict, message: Any) -> str:
+    async def _cover_permit(self, wait_for_downloads: bool) -> Any:
+        """定时清扫里取封面不等下载（返回 None）；手动补封面照旧等到下载空闲。"""
+
+        if wait_for_downloads:
+            return await self.gate.acquire_scan()
+        return await self.gate.acquire_scan_if_idle()
+
+    async def _store_cover(
+        self, entry: dict, message: Any, wait_for_downloads: bool
+    ) -> Optional[str]:
         library_id, message_id = int(entry["library_id"]), int(entry["message_id"])
         if message is None or getattr(message, "empty", False):
             self.store.save_cover(library_id, message_id, COVER_STATUS_GONE)
@@ -2296,12 +2486,17 @@ class ChannelLibraryService:
         if media is None or target is None:
             self.store.save_cover(library_id, message_id, COVER_STATUS_NONE)
             return COVER_STATUS_NONE
+        permit = await self._cover_permit(wait_for_downloads)
+        if permit is None:
+            return None
         try:
-            async with self.gate.scan_permit():
+            try:
                 downloaded = await asyncio.wait_for(
                     self.client.download_media(target.file_id, in_memory=True),
                     timeout=self.refetch_timeout_sec,
                 )
+            finally:
+                permit.release()
             data = downloaded.getvalue() if hasattr(downloaded, "getvalue") else None
         except asyncio.CancelledError:
             raise
@@ -2346,7 +2541,9 @@ class ChannelLibraryService:
     async def _run_cover_backfill(self) -> None:
         try:
             while not self._stopping:
-                summary = await self.collect_package_covers(limit=200)
+                summary = await self.collect_package_covers(
+                    limit=200, wait_for_downloads=True
+                )
                 if summary["stopped"] or summary["examined"] == 0:
                     return
                 # 全是暂时失败时不原地空转：失败的要隔天才会再进候选
@@ -2362,8 +2559,6 @@ class ChannelLibraryService:
         """人工触发一次与 cron 相同的全频道增量清扫，不改动计划本身。"""
 
         self._require_owner_loop()
-        if self.store.has_recoverable_full_scan():
-            return {"queued": [], "blocked": True}
         queued = await self.queue_scheduled_incrementals()
         await self.check_source_access()
         try:
@@ -2571,6 +2766,7 @@ class ChannelLibraryService:
                 else "completed"
             )
             self.store.transition_job(current["id"], final_status)
+            self._fetched_comment_posts.pop(current["id"], None)
             self._trigger_auto_downloads(int(current["library_id"]))
         except asyncio.CancelledError:
             cancelled_job = self.store.get_job(job["id"])
@@ -2579,6 +2775,19 @@ class ChannelLibraryService:
                 if controlled is None:
                     self.store.transition_job(cancelled_job["id"], "queued")
             raise
+        except _ScanTurnUnavailable:
+            await self._park_for_downloads(job["id"])
+        except _PublicationDeferred:
+            deferred = self.store.get_job(job["id"])
+            if (
+                deferred is not None
+                and deferred["status"] == "running"
+                and not self.store.consume_job_control(job["id"])
+            ):
+                self._deferred_jobs[job["id"]] = (
+                    self.clock() + self.download_scan_interval_sec
+                )
+                self.store.transition_job(job["id"], "queued")
         except Exception as error:
             failed_job = self.store.get_job(job["id"])
             if failed_job is not None and failed_job["status"] == "running":
@@ -2603,13 +2812,7 @@ class ChannelLibraryService:
             controlled = self.store.consume_job_control(current["id"])
             if controlled is not None:
                 return False
-            if await self.gate.has_download_activity():
-                self.store.transition_job(current["id"], "auto_paused_download")
-                await self.gate.wait_until_downloads_idle()
-                paused = self.store.get_job(current["id"])
-                if paused is not None and paused["status"] == "auto_paused_download":
-                    self.store.transition_job(current["id"], "queued")
-                    await self.wake()
+            if await self._full_scan_steps_aside(current):
                 return False
 
             batch_ids = list(
@@ -2621,6 +2824,8 @@ class ChannelLibraryService:
                 batch_job["repair_failure_id"] = int(job["repair_failure_id"])
             try:
                 await self._fetch_commit_and_index(batch_job, batch_ids)
+            except _ScanPostponed:
+                raise
             except errors.FloodWait as error:
                 wait_seconds = float(error.value or 0) + self.random_uniform(1, 3)
                 self.store.transition_job(
@@ -2661,6 +2866,8 @@ class ChannelLibraryService:
                     await self._index_until_published(
                         self._get_required_job(current["id"]), batch_ids[-1]
                     )
+                except _ScanPostponed:
+                    raise
                 except Exception as persistence_error:
                     self.store.transition_job(
                         current["id"], "failed", last_error=str(persistence_error)
@@ -2750,13 +2957,7 @@ class ChannelLibraryService:
                 return False
             if self.store.consume_job_control(current["id"]) is not None:
                 return False
-            if await self.gate.has_download_activity():
-                self.store.transition_job(current["id"], "auto_paused_download")
-                await self.gate.wait_until_downloads_idle()
-                paused = self.store.get_job(current["id"])
-                if paused is not None and paused["status"] == "auto_paused_download":
-                    self.store.transition_job(current["id"], "queued")
-                    await self.wake()
+            if await self._full_scan_steps_aside(current):
                 return False
             batch_ids = post_ids[index : index + batch_size]
             messages = await self._fetch_batch(
@@ -2798,13 +2999,17 @@ class ChannelLibraryService:
             ):
                 continue
 
+            fetched = self._fetched_comment_posts.setdefault(int(job["id"]), set())
+            key = (int(source_post["post_id"]), int(observed))
+            if key in fetched:
+                continue
             discussion_group_id = (
                 previous.get("discussion_group_id") if previous is not None else None
             )
             media_rows = []
             scanned_comment_count = 0
             if int(observed) > 0:
-                async with self.gate.scan_permit():
+                async with self._scan_slot():
                     self._mark_request_started()
                     try:
                         result = await self._download_operations().scan_post_comments(
@@ -2844,7 +3049,8 @@ class ChannelLibraryService:
                 )
                 if not publication["publication_deferred"]:
                     break
-                await self.gate.wait_until_downloads_idle()
+                await self._wait_for_publication()
+            fetched.add(key)
 
     async def _index_until_published(
         self,
@@ -2863,7 +3069,13 @@ class ChannelLibraryService:
             )
             if not result.publication_deferred:
                 return
-            await self.gate.wait_until_downloads_idle()
+            await self._wait_for_publication()
+
+    async def _wait_for_publication(self) -> None:
+        # 下载队列一直不空时原地等会堵住所有频道，让任务先放一边
+        if await self.gate.has_download_activity():
+            raise _PublicationDeferred
+        await self.gate.wait_until_downloads_idle()
 
     def _batch_size(self, job: dict) -> int:
         if job["kind"] == "full":
@@ -2893,7 +3105,7 @@ class ChannelLibraryService:
         retries_used = int(job["retry_count"])
         while True:
             try:
-                async with self.gate.scan_permit():
+                async with self._scan_slot():
                     self._mark_request_started()
                     started = time.monotonic()
                     try:

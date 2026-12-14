@@ -51,9 +51,9 @@ The Channels tab owns one database-backed automatic incremental-scan schedule fo
 indexed channels. Set its five-field cron expression and IANA timezone in the Web
 console; saving enables, disables, or changes the schedule immediately without a
 restart. These settings are not read from `config.yaml`. A scheduled tick creates no
-empty job when the latest message ID is unchanged. The whole sweep yields while any
-recoverable full scan exists, and otherwise skips channels that already have
-recoverable scan work.
+empty job when the latest message ID is unchanged. Channels that already have
+recoverable scan work are skipped individually. While downloads keep running, scans are
+still let in periodically for a small number of requests without holding downloads back.
 
 ### UI
 

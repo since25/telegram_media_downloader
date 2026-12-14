@@ -300,9 +300,9 @@ or written to `config.yaml`. Saving through the Web console wakes the owner-loop
 and applies the new schedule without restarting or cancelling an active Telegram
 request. The disabled state retains its saved expression.
 
-At each tick the watcher checks libraries in ID order. If any initial or manual full scan
-is queued, running, paused, rate-limited, or stopped, the whole automatic sweep yields.
-Otherwise, a library with any recoverable scan is skipped individually. A latest-message
+At each tick the watcher checks libraries in ID order. A library with any recoverable scan
+(including an unfinished full rescan) is skipped individually; other channels are still
+checked. A latest-message
 check that finds no new ID creates no job for `messages` mode; `comments` and `both` still
 create a refresh job so old posts can receive late comments. Missed or skipped ticks are not accumulated.
 
@@ -310,11 +310,30 @@ create a refresh job so old posts can receive late comments. Missed or skipped t
 20:00 到次日 5:00 更新，建议 `0 1,7,19 * * *`（Asia/Shanghai）。增量扫描看不到已入库频道消息的编辑、
 补媒体和删除，也看不到评论总数没变的替换；没有定期全量扫描。
 
-New tails are persisted into the same FIFO scan scheduler as manual work, so the cron
-watcher never starts a parallel Telegram scanner.
+New tails are persisted into the same single scan scheduler as manual work, so the cron
+watcher never starts a parallel Telegram scanner. Incremental and repair jobs run before
+full scans, and a running full scan steps aside at the next batch boundary when one is
+queued.
+
+### 下载进行中的扫描
+
+下载一直不断时，扫描不停摆，而是定期插进去一小段（`module/channel_library_service.py`
+里的 `DOWNLOAD_SCAN_INTERVAL_SEC`、`DOWNLOAD_SCAN_REQUESTS`）：
+
+- 每 5 分钟放行最多 10 个扫描请求，请求之间仍按原有扫描间隔；用完就让回给下载，
+  任务显示“因下载暂停”，下一段从断点接着扫。
+- 插进去的请求不挡新下载开始，也不取消正在下的文件。没有下载时行为和以前一样
+  （扫描请求进行中，新下载等这个请求返回）。
+- 遇到 `FLOOD_WAIT`，或单个请求超过 10 秒（Pyrogram 在内部等限流），剩下的额度作废；
+  限流期间和之后 5 分钟内不再插队。
+- 全量重扫的优先级最低：有增量/补扫排队、或全频道清扫正在检查频道时，它不占额度。
+- 评论区发布撞上正在下载的同一个资源包时，该扫描任务先放到一边，做别的频道，5 分钟后再试。
+- 来源访问检查和定时取封面在下载进行中不做，留到之后的定时轮次。
 
 The same tab also exposes a manual "scan every channel now" command that runs one sweep
-immediately with identical eligibility rules. It stays available while the schedule is
+immediately with identical eligibility rules; unfinished full rescans no longer block it.
+While downloads are running it shares the inserted-scan quota above, so it can outlive the
+HTTP wait. It stays available while the schedule is
 disabled, does not update `last_triggered_at`, and does not move the next scheduled tick.
 Because the sweep performs one latest-message check per library, the HTTP request waits
 at most 30 seconds and then returns `202` with `pending` while the accepted sweep keeps
@@ -456,7 +475,7 @@ Channel and scan routes:
 - `POST /api/channel-libraries/<library_id>/scans`: `{"mode": "incremental"}`, `{"mode": "repair", "failure_ids": [<id>]}`, or `{"mode": "retry", "failed_job_id": <id>}`; returns `202`.
 - `POST /api/channel-scans/<job_id>/pause`, `/resume`, or `/stop`: persists control at the next safe scan boundary.
 - `GET`/`PUT /api/channel-library-settings/incremental-scan`: read or replace the singleton `{"enabled", "cron", "timezone"}` schedule; the response adds `last_triggered_at` and the computed `next_run_at`.
-- `POST /api/channel-library-settings/incremental-scan/run`: run one manual sweep across every eligible library; accepts no fields and returns `{"queued": <count>, "blocked": <bool>, "pending": false}`, or `202 {"queued": null, "blocked": false, "pending": true}` when the sweep outlives the 30-second HTTP wait. `blocked` reports that a recoverable full scan held the sweep back.
+- `POST /api/channel-library-settings/incremental-scan/run`: run one manual sweep across every eligible library; accepts no fields and returns `{"queued": <count>, "blocked": <bool>, "pending": false}`, or `202 {"queued": null, "blocked": false, "pending": true}` when the sweep outlives the 30-second HTTP wait. `blocked` is kept for compatibility and is always `false`.
 
 Aggregate package, selection, and download routes:
 

@@ -4548,23 +4548,6 @@ class ChannelLibraryStore(PackageCoverMixin):
             ).fetchone()
         return dict(row) if row is not None else None
 
-    def has_recoverable_full_scan(self) -> bool:
-        """Return whether any full scan still owns recoverable work."""
-
-        with self.connect() as connection:
-            row = connection.execute(
-                """
-                SELECT 1 FROM channel_scan_jobs
-                WHERE kind = 'full'
-                  AND status IN (
-                      'queued', 'running', 'paused_user',
-                      'auto_paused_download', 'waiting_rate_limit', 'stopped'
-                  )
-                LIMIT 1
-                """
-            ).fetchone()
-        return row is not None
-
     def set_library_error(self, library_id: int, code: str) -> None:
         """记录频道级错误码；同一错误重复出现时只刷新时间。"""
 
@@ -4849,7 +4832,23 @@ class ChannelLibraryStore(PackageCoverMixin):
             ).fetchone()
         return dict(updated)
 
-    def claim_next_job(self, now: Optional[float] = None) -> Optional[dict]:
+    def has_queued_priority_job(self, exclude_ids: Sequence[int] = ()) -> bool:
+        """Return whether an incremental or repair job is waiting to run."""
+
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT id FROM channel_scan_jobs
+                WHERE status = 'queued' AND kind != 'full'
+                """
+            ).fetchall()
+        return any(row["id"] not in exclude_ids for row in rows)
+
+    def claim_next_job(
+        self, now: Optional[float] = None, exclude_ids: Sequence[int] = ()
+    ) -> Optional[dict]:
+        """Claim the next queued job; incremental and repair go before full scans."""
+
         now = time.time() if now is None else now
         with self.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -4862,14 +4861,14 @@ class ChannelLibraryStore(PackageCoverMixin):
             ).fetchone()
             if running is not None:
                 return None
-            row = connection.execute(
+            rows = connection.execute(
                 """
                 SELECT * FROM channel_scan_jobs
                 WHERE status = 'queued'
-                ORDER BY created_at, id
-                LIMIT 1
+                ORDER BY kind = 'full', created_at, id
                 """
-            ).fetchone()
+            ).fetchall()
+            row = next((item for item in rows if item["id"] not in exclude_ids), None)
             if row is None:
                 return None
             connection.execute(
