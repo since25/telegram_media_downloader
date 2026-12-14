@@ -50,7 +50,7 @@ def extract_source_post_row(message: Any) -> Optional[dict]:
         or not isinstance(getattr(message, "id", None), int)
     ):
         return None
-    message_date = parse_utc_datetime(getattr(message, "date", None))
+    message_date = telegram_date_to_utc(getattr(message, "date", None))
     title = getattr(message, "text", None) or getattr(message, "caption", None)
     return {
         "post_id": int(message.id),
@@ -97,6 +97,19 @@ def parse_utc_datetime(value: Any) -> Optional[datetime.datetime]:
     return parsed.astimezone(UTC)
 
 
+def telegram_date_to_utc(
+    value: Optional[datetime.datetime],
+) -> Optional[datetime.datetime]:
+    """把 Telegram 消息的时间换成 UTC。
+
+    Pyrogram 用 datetime.fromtimestamp 生成时间：不带时区，是本进程所在时区的
+    本地时间。astimezone 用同一个时区换回去，和服务器设成哪个时区无关；换时那一
+    小时靠 fromtimestamp 留下的 fold 区分。库里读出来的值走 parse_utc_datetime。
+    """
+
+    return None if value is None else value.astimezone(UTC)
+
+
 class PersistedMessageAdapter:
     """Restore the message protocol used by the existing package planner."""
 
@@ -141,7 +154,7 @@ def extract_media_row(
     media_type, media = media_payload_for_message(message)
     if media_type is None or media is None:
         return None
-    message_date = parse_utc_datetime(getattr(message, "date", None))
+    message_date = telegram_date_to_utc(getattr(message, "date", None))
     row = {
         "message_id": (
             int(message.id)

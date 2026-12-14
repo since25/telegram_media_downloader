@@ -491,6 +491,7 @@ Keyword monitor routes:
 Legacy channel-scoped package routes remain available for compatibility:
 
 - `GET /api/channel-libraries/<library_id>/packages`: accepts `q`, UTC `date_from`/`date_to`, message/media/size min/max bounds, `include_unknown_size=true|false`, `download_status`, `cursor`, and `page_size` (1-200). Returns `next_cursor` and `library_revision` unchanged from the store.
+  `published_at` 是真正的 UTC：Telegram 客户端给的服务器本地时间在入库时换算，和服务器时区无关。时间参与「内容有更新」的判断，不要单独改库里的时间列。
 - `GET /api/channel-libraries/<library_id>/packages/<package_id>/items`: keyset-paginated media metadata; respects `hide_file_name`.
 - `PUT /api/channel-libraries/<library_id>/selection/packages/<package_id>`: `{"selected": true|false}`.
 - `POST /api/channel-libraries/<library_id>/selection/select-filtered`: a JSON object containing the same package filters.

@@ -2,6 +2,7 @@
 
 import datetime
 import sqlite3
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +13,8 @@ from module.channel_library_workflow import (
     MediaDTO,
     PersistedMessageAdapter,
     extract_media_row,
+    extract_source_post_row,
+    parse_utc_datetime,
 )
 from module.comment_workflow import plan_message_package_sequence
 
@@ -187,6 +190,59 @@ def test_extract_media_row_and_adapter_preserve_planner_fields():
 
     non_media = SimpleNamespace(id=8, empty=False, media=None, text="hello")
     assert extract_media_row(non_media) is None
+
+
+@pytest.fixture
+def server_timezone(monkeypatch):
+    """把进程时区换成指定值，用完还原。"""
+
+    def use(name):
+        monkeypatch.setenv("TZ", name)
+        time.tzset()
+
+    yield use
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.mark.parametrize(
+    "zone", ["America/New_York", "Asia/Shanghai", "UTC", "America/Los_Angeles"]
+)
+@pytest.mark.parametrize(
+    "real",
+    [
+        pytest.param("2026-12-01T17:30:00+00:00", id="winter"),
+        pytest.param("2026-07-16T08:30:00+00:00", id="summer"),
+        pytest.param("2026-11-01T05:30:00+00:00", id="repeated-hour-first"),
+        pytest.param("2026-11-01T06:30:00+00:00", id="repeated-hour-second"),
+        pytest.param("2026-03-08T07:00:00+00:00", id="spring-forward"),
+    ],
+)
+def test_telegram_naive_date_becomes_real_utc_in_any_server_timezone(
+    server_timezone, zone, real
+):
+    server_timezone(zone)
+    # 和 Pyrogram 的 utils.timestamp_to_datetime 一样：不带时区的服务器本地时间
+    naive = datetime.datetime.fromtimestamp(
+        datetime.datetime.fromisoformat(real).timestamp()
+    )
+    assert naive.tzinfo is None
+    message = fake_media(7, "Course 07", date=naive)
+
+    assert extract_media_row(message)["message_date"] == real
+    assert extract_source_post_row(message)["message_date"] == real
+
+
+def test_aware_and_stored_dates_ignore_server_timezone(server_timezone):
+    server_timezone("America/New_York")
+    aware = datetime.datetime(2026, 7, 16, 8, 30, tzinfo=UTC)
+
+    row = extract_media_row(fake_media(7, "Course 07", date=aware))
+
+    assert row["message_date"] == "2026-07-16T08:30:00+00:00"
+    assert PersistedMessageAdapter.from_row(row).date == aware
+    assert parse_utc_datetime("2026-07-16T08:30:00") == aware
+    assert parse_utc_datetime("2026-07-16T08:30:00Z") == aware
 
 
 @pytest.mark.parametrize(

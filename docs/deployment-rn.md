@@ -27,6 +27,54 @@ TMD_CONFIRM_DEPLOY=YES ./scripts/deploy_rn.sh
 
 脚本只打印提交、数据库完整性和服务检查结果，不打印配置内容、Token 或会话内容。备份目录命名为 `*.bak`，始终保留最新两个；新备份未完成校验时不会删除旧备份。脚本失败时会尝试恢复启动服务，但仍需人工检查 `systemctl status`。
 
+## 一次性：修正已有的发布时间
+
+适用于带有 `telegram_date_to_utc` 的那次发布，只做一次。频道库里原来存的是服务器美东本地时间却标成 UTC，早 4 小时（夏令时）或 5 小时（冬令时）。
+
+**新代码和改数据必须在同一次停机里完成。** 只换其中一个，下次重扫评论时时间对不上，下载过的资源包会被标成「内容有更新」。这次不能直接跑 `scripts/deploy_rn.sh`，它备份完就会启动服务。
+
+1. 服务照常运行时先预演（只读，不写任何东西）。要求打印「以上是预演」，并且没有「没有修改任何数据」的报错；磁盘可用空间至少是频道库的 1.5 倍（一份备份，加约四分之一的写入日志）：
+
+   ```bash
+   cd /root/telegram_media_downloader
+   git status --short --branch && git fetch origin
+   git show origin/master:scripts/fix_published_time.py > /tmp/fix_published_time.py
+   .venv/bin/python /tmp/fix_published_time.py channel_library.sqlite3
+   df -h .
+   ```
+
+2. 确认没有正在下载的任务，停服务，用部署脚本里的同一段代码备份并校验：
+
+   ```bash
+   systemctl stop tg-downloader.service
+   systemctl is-active tg-downloader.service   # 必须是 inactive
+   export ROOT_DIR="$PWD" BACKUP_DIR="$PWD/backups/deploy-$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD).bak"
+   install -d -m 700 "$BACKUP_DIR"
+   cp -a config.yaml "$BACKUP_DIR/"; [ ! -d sessions ] || cp -a sessions "$BACKUP_DIR/"
+   git rev-parse HEAD > "$BACKUP_DIR/pre-deploy-commit.txt"
+   sed -n "/<<'PY'\$/,/^PY\$/p" scripts/deploy_rn.sh | sed '1d;$d' | .venv/bin/python -
+   ```
+
+   每个库都打印 `integrity_check=ok` 才能继续；然后按「最多两个备份」的约定删掉最旧的。
+
+3. 改数据并校验。脚本在一个事务里完成，报错或中断都会整体退回；改过的库再跑一遍什么都不改：
+
+   ```bash
+   .venv/bin/python /tmp/fix_published_time.py channel_library.sqlite3 --apply
+   .venv/bin/python -c "import sqlite3; print(sqlite3.connect('channel_library.sqlite3').execute('PRAGMA integrity_check').fetchone()[0])"
+   ```
+
+   第一条没有打印「已写入」就不要换代码，直接启动服务，旧代码配旧数据照常能用。
+
+4. 换代码并启动，再做「发布后」的检查：
+
+   ```bash
+   git merge --ff-only origin/master
+   systemctl start tg-downloader.service
+   ```
+
+改过的库把 `PRAGMA user_version` 记成 `20261214`。回滚时数据和代码也要一起退：停服务后，代码回到 `pre-deploy-commit.txt`，`channel_library.sqlite3` 从同一个备份恢复（先删掉旧的 `-wal` 和 `-shm`）；备份之后新增的扫描和下载记录会丢，所以只适合刚上线时用。以后要退别的功能，保留这次的时间改动。
+
 ## 发布后
 
 ```bash
