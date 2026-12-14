@@ -7,6 +7,9 @@
 - `scripts/remote-test.sh` 不带参数时改为 `pytest tests -q -n 16`，`docs/remote-testing.md` 同步更新。
 - 只改测试、测试脚本和文档；`pytest-xdist` 仍只装在远程测试环境。
 
+- 后续补漏：并行时多个进程同时生成 `module/parsetab.py`（远端源码每趟清空重放），会偶发收集失败。
+  `tests/conftest.py` 在主进程先生成一次再开子进程。
+
 ## Testing
 
 - 并行全量连续 3 趟（ubuntu-wg）：每趟 1179 passed, 1 skipped；pytest 用时 17.76 / 17.95 / 17.76 秒，

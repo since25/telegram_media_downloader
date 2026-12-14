@@ -12,3 +12,15 @@ def isolated_process_task_store():
         yield
     finally:
         reset_task_store_for_tests(previous_store)
+
+
+def pytest_configure(config):
+    """并行跑时，先在主进程把过滤器的语法表生成好。
+
+    ply 导入时会写 module/parsetab.py；多个子进程同时生成会读到写了一半的文件。
+    """
+
+    if not hasattr(config, "workerinput"):
+        from module.filter import Filter
+
+        Filter()
