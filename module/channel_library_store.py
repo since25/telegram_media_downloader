@@ -4165,6 +4165,8 @@ class ChannelLibraryStore(PackageCoverMixin):
                 (batch_id, *retryable_statuses),
             ).fetchall()
             package_ids = tuple(int(row["package_id"]) for row in package_rows)
+            # 失败后才标了「不要」的包不再重试，保持失败状态
+            package_ids = self.without_excluded_packages(batch_id, package_ids)
             if not package_ids:
                 return None
             package_placeholders = ", ".join("?" for _ in package_ids)

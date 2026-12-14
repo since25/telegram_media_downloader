@@ -3,11 +3,14 @@
 封面：扫描资源包时，把包里第一条视频（没有视频就取第一张图片）的 Telegram 缩略图存进库，
 供 18x 按资源包编号取用。封面按「封面所在消息」存，资源包重新划分、编号变化时不用重新取。
 
-不要下载：18x 把标了「不要」的文件夹告诉 RN；名单里的包，RN 不再为它创建任何下载批次。
+不要下载：18x 把标了「不要」的包编号（对不上编号的才发文件夹名）告诉 RN；名单里的包，
+RN 不再为它创建下载批次，失败后也不再重试。规则见 docs/web-control-console.md。
 """
 
 from __future__ import annotations
 
+import logging
+import re
 import time
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
@@ -25,6 +28,9 @@ COVER_RETRY_AFTER_SEC = 24 * 3600
 EXCLUSION_MAX_ENTRIES = 5000
 EXCLUSION_KIND_FOLDER = "folder"
 EXCLUSION_KIND_PACKAGE = "package"
+_NUMBERED_FOLDER = re.compile(r"^(\d+)-.")
+
+LOGGER = logging.getLogger(__name__)
 
 COVER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS package_covers (
@@ -370,6 +376,12 @@ class PackageCoverMixin:
         return [dict(row) for row in rows]
 
     def _exclusion_index(self, connection, source: Optional[str] = None):
+        """返回（只能按名字比的文件夹名，名单里的包编号）。
+
+        带编号前缀、能对上某个包的文件夹名在这里换成那个包的编号；
+        编号作废后由新包接替的，新包也算在名单里。
+        """
+
         sql = "SELECT kind, value FROM package_exclusions"
         params: tuple = ()
         if source is not None:
@@ -382,7 +394,40 @@ class PackageCoverMixin:
                 folders.add(row["value"])
             else:
                 ids.add(int(row["value"]))
-        return folders, ids
+        if not folders and not ids:
+            return folders, ids
+
+        numbered: dict[int, set[str]] = {}
+        for folder in folders:
+            match = _NUMBERED_FOLDER.match(folder)
+            if match:
+                numbered.setdefault(int(match.group(1)), set()).add(folder)
+        successors: dict[int, int] = {}
+        recognized: set[str] = set()
+        for row in connection.execute(
+            "SELECT id, title, start_message_id, source_post_id, "
+            "superseded_by_package_id FROM channel_packages"
+        ):
+            if row["superseded_by_package_id"] is not None:
+                successors[int(row["id"])] = int(row["superseded_by_package_id"])
+            for number in (row["start_message_id"], row["source_post_id"]):
+                names = numbered.get(number) if number is not None else None
+                if not names:
+                    continue
+                title = clean_segment(
+                    row["title"], f"message-{int(row['start_message_id'])}", 60
+                )
+                name = f"{int(number)}-{title}"
+                if name in names:
+                    ids.add(int(row["id"]))
+                    recognized.add(name)
+        pending = list(ids)
+        while pending:
+            successor = successors.get(pending.pop())
+            if successor is not None and successor not in ids:
+                ids.add(successor)
+                pending.append(successor)
+        return folders - recognized, ids
 
     def excluded_among(
         self, packages: Iterable[Mapping[str, Any]]
@@ -403,6 +448,29 @@ class PackageCoverMixin:
             ):
                 excluded.append(int(package["id"]))
         return excluded
+
+    def without_excluded_packages(
+        self, batch_id: int, package_ids: Sequence[int]
+    ) -> tuple[int, ...]:
+        """重试前去掉已标「不要」的包，并在日志里留痕。"""
+
+        if not package_ids:
+            return ()
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT id, title, start_message_id, source_post_id "
+                "FROM channel_packages WHERE id IN "
+                f"({', '.join('?' for _ in package_ids)})",
+                tuple(package_ids),
+            ).fetchall()
+        excluded = set(self.excluded_among(dict(row) for row in rows))
+        if excluded:
+            LOGGER.warning(
+                "Download batch %s retry skips not-wanted packages: %s",
+                batch_id,
+                sorted(excluded),
+            )
+        return tuple(value for value in package_ids if value not in excluded)
 
     def excluded_package_ids_for_source(self, source: str) -> set[int]:
         with self.connect() as connection:

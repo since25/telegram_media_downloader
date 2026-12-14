@@ -544,6 +544,189 @@ def test_web_batch_endpoints_answer_409_package_excluded(web_env):
     assert response.get_json()["error_code"] == "package_excluded"
 
 
+# ---- 不要下载：同标题的包、编号变化、重试（审查遗留 B5）----
+
+
+def add_package(env, package_id, start_id, title, *, post_id=None):
+    with env.store.connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO channel_packages (
+                id, library_id, start_message_id, end_message_id, title,
+                source_post_id, boundary_status, media_count, known_total_size,
+                unknown_size_count, index_revision, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'stable', 1, 100, 0, 7, 1, 1)
+            """,
+            (package_id, env.library_id, start_id, start_id, title, post_id),
+        )
+    insert_package_item(env.store, env.library_id, package_id, 9000 + package_id)
+
+
+def blocked(env, key, package_ids):
+    """建批次被挡下的包编号；没被挡返回空列表。"""
+
+    try:
+        env.service.create_download_batch_result(
+            env.library_id, key, package_ids=package_ids
+        )
+    except PackageExcludedError as error:
+        return error.package_ids
+    return []
+
+
+def test_package_id_only_blocks_one_of_two_same_title_packages(env):
+    add_package(env, 30, 301, "Original A")  # 和包 10 同标题
+    env.store.replace_package_exclusions("18x", [], [10])
+
+    assert blocked(env, "s1", [10]) == [10]
+    assert blocked(env, "s2", [30]) == []
+
+
+def test_numbered_folder_blocks_only_the_package_it_names(env):
+    add_package(env, 30, 301, "Original A")  # 同标题，编号前缀不同
+    add_package(env, 40, 401, "101-Original A")  # 标题字面上等于那个文件夹名
+    add_package(env, 50, -900, "Post T", post_id=900)  # 评论区的包，前缀是帖子编号
+    result = env.store.replace_package_exclusions(
+        "18x", ["101-Original A", "900-Post T"], []
+    )
+
+    assert result["matched_package_ids"] == [10, 50]
+    assert blocked(env, "n1", [10]) == [10]
+    assert blocked(env, "n2", [30]) == []
+    assert blocked(env, "n3", [40]) == []
+    assert blocked(env, "n4", [50]) == [50]
+
+
+def test_plain_title_folder_still_blocks_every_same_title_package(env):
+    # 认不出是哪个包时保持原来的行为，宁可多挡不漏挡
+    add_package(env, 30, 301, "Original A")
+    env.store.replace_package_exclusions("18x", ["Original A"], [])
+
+    assert blocked(env, "p1", [10, 30]) == [10, 30]
+    assert blocked(env, "p2", [20]) == []
+
+
+def test_folder_that_only_looks_numbered_falls_back_to_title_match(env):
+    add_package(env, 30, 301, "2024-合集")
+    env.store.replace_package_exclusions("18x", ["2024-合集"], [])
+
+    assert blocked(env, "f1", [30]) == [30]
+
+
+@pytest.mark.parametrize(
+    "folders,package_ids", [([], [10]), (["101-Original A"], [])]
+)
+def test_exclusion_follows_the_package_that_replaced_it(env, folders, package_ids):
+    # 包 10 的第一条消息变了：旧编号作废，由包 30 接替
+    add_package(env, 30, 102, "Original A")
+    with env.store.connect() as connection:
+        connection.execute(
+            "UPDATE channel_packages SET boundary_status = 'superseded', "
+            "superseded_by_package_id = 30 WHERE id = 10"
+        )
+    result = env.store.replace_package_exclusions("18x", folders, package_ids)
+
+    assert result["matched_package_ids"] == [10, 30]
+    assert blocked(env, "r1", [30]) == [30]
+    assert blocked(env, "r2", [20]) == []
+
+
+def fail_batch(env, batch_id):
+    with env.store.connect() as connection:
+        connection.execute(
+            "UPDATE channel_download_batches SET status = 'failed' WHERE id = ?",
+            (batch_id,),
+        )
+        connection.execute(
+            "UPDATE channel_download_batch_packages SET status = 'failed' "
+            "WHERE batch_id = ?",
+            (batch_id,),
+        )
+
+
+def attempt_statuses(env, batch_id):
+    with env.store.connect() as connection:
+        rows = connection.execute(
+            "SELECT package_id, status FROM channel_download_batch_packages "
+            "WHERE batch_id = ?",
+            (batch_id,),
+        ).fetchall()
+    return {row["package_id"]: row["status"] for row in rows}
+
+
+def test_retry_skips_packages_marked_not_wanted_after_failing(env, caplog):
+    batch, _ = env.service.create_download_batch_result(
+        env.library_id, "t1", package_ids=[10, 20]
+    )
+    fail_batch(env, batch["id"])
+    env.store.replace_package_exclusions("18x", [], [10])
+
+    with caplog.at_level("WARNING"):
+        retried = env.store.retry_download_batch(batch["id"])
+
+    assert retried["status"] == "queued"
+    assert attempt_statuses(env, batch["id"]) == {10: "failed", 20: "queued"}
+    assert "not-wanted" in caplog.text
+
+
+def test_retry_does_nothing_when_every_failed_package_is_not_wanted(env):
+    batch, _ = env.service.create_download_batch_result(
+        env.library_id, "t2", package_ids=[10]
+    )
+    fail_batch(env, batch["id"])
+    env.store.replace_package_exclusions("18x", ["101-Original A"], [])
+
+    assert env.store.retry_download_batch(batch["id"]) is None
+    assert attempt_statuses(env, batch["id"]) == {10: "failed"}
+    assert env.store.get_download_batch(batch["id"])["status"] == "failed"
+
+
+def test_web_put_with_package_ids_only_blocks_download(web_env):
+    env = web_env
+    _library, first, second = seed_web(env)
+    headers = csrf_headers(env)
+
+    put = env.client.put(
+        "/api/package-exclusions",
+        json={"source": "18x", "package_ids": [first]},
+        headers=headers,
+    )
+
+    assert put.status_code == 200
+    assert put.get_json()["matched_package_ids"] == [first]
+    refused = env.client.post(
+        f"/api/packages/{first}/download-batch",
+        json={},
+        headers={**headers, "Idempotency-Key": "only-ids-1"},
+    )
+    assert refused.status_code == 409
+    assert refused.get_json()["error_code"] == "package_excluded"
+    allowed = env.client.post(
+        f"/api/packages/{second}/download-batch",
+        json={},
+        headers={**headers, "Idempotency-Key": "only-ids-2"},
+    )
+    assert allowed.status_code != 409
+
+
+def test_web_put_old_style_folders_and_ids_together_still_works(web_env):
+    env = web_env
+    _library, first, second = seed_web(env)
+
+    put = env.client.put(
+        "/api/package-exclusions",
+        json={"source": "18x", "folders": ["示例 资源包"], "package_ids": [second]},
+        headers=csrf_headers(env),
+    )
+
+    assert put.status_code == 200
+    assert put.get_json()["matched_package_ids"] == sorted([first, second])
+    items = env.client.get("/api/packages").get_json()["items"]
+    assert {item["id"]: item["excluded"] for item in items} == {
+        first: True, second: True,
+    }
+
+
 def test_package_folder_names():
     names = package_folder_names(
         {"start_message_id": 7, "title": "A/B:C", "source_post_id": 9}
