@@ -47,7 +47,9 @@ snapshotted message IDs and stored media metadata.
 
 Schema version 6 adds database-owned keyword monitor groups, normalized terms, and
 per-group trigger history. The older schema-version-4 trigger table remains additive
-compatibility data but is no longer used by the runtime. Keyword-monitor history rows are
+compatibility data; its title rules are no longer used, but the table now
+also holds keyword-monitor retry plans (`rule_key` = `auto-retry:<batch>:<n>`,
+`created_at` = due time, `matched_keywords` = `pending` or `done`). Keyword-monitor history rows are
 written in the same transaction as an exact-package batch. Multiple groups may point to
 the same batch/package revision, while each group/package revision remains unique.
 

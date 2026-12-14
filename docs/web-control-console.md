@@ -530,6 +530,13 @@ Keyword monitor routes:
 - `GET|PUT|DELETE /api/keyword-monitor-groups/<group_id>`.
 - `GET /api/keyword-monitor-groups/<group_id>/history`.
 
+监控自动下载的包失败后自动重试 3 次，分别在失败后 5 分钟、30 分钟、2 小时（上一次重试再失败才排下
+一次），用完停在失败状态等人处理；次数和到点时间存在数据库里，重启不清零。只重试取消息失败、
+文件下载失败和上传失败；源消息已删、磁盘放不下、频道不可访问、超长限流后放弃、已取消、标了
+「不要」的包不重试。上传失败且本地文件还在时只重传。监控组停用或删除、关键词不再匹配、或之后又
+手动下载过这个包，排着的重试作废。手动下载的批次不在此列，仍是原来的网络故障立即重试一次。
+只处理升级后新发生的失败，升级前已经失败的包不会被自动捞起。
+
 Legacy channel-scoped package routes remain available for compatibility:
 
 - `GET /api/channel-libraries/<library_id>/packages`: accepts `q`, UTC `date_from`/`date_to`, message/media/size min/max bounds, `include_unknown_size=true|false`, `download_status`, `cursor`, and `page_size` (1-200). Returns `next_cursor` and `library_revision` unchanged from the store.

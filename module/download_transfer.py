@@ -508,6 +508,9 @@ async def transfer_media(
                     runtime.logger.error(
                         f"Message[{message_id}] {ui_file_name}: {reason}，放弃下载"
                     )
+                    runtime.record_message_marker(
+                        node, "flood_gave_up_message_ids", message_id
+                    )
                     return DownloadStatus.FailedDownload, None
                 if not runtime.progress_tracker.consume_stalled(progress_key):
                     raise
@@ -539,6 +542,9 @@ async def transfer_media(
                     runtime.logger.error(
                         f"Message[{message_id}] {ui_file_name}: "
                         f"限流要求再等 {wait_seconds} 秒，累计 {flood_slept} 秒，放弃下载"
+                    )
+                    runtime.record_message_marker(
+                        node, "flood_gave_up_message_ids", message_id
                     )
                     return DownloadStatus.FailedDownload, None
                 runtime.logger.warning(

@@ -81,6 +81,9 @@ REFETCH_RETRY_BACKOFF_SEC = 5.0
 TRANSIENT_DOWNLOAD_ERROR_CODES = frozenset(
     {"telegram_refetch_failed", "download_failed"}
 )
+# 监控自动下载的包失败后，隔这么久各重试一次，用完就停在失败状态。
+MONITOR_RETRY_DELAYS_SEC = (300.0, 1800.0, 7200.0)
+MONITOR_BATCH_KEY_PREFIXES = ("keyword-monitor:", "keyword-monitor-incremental:")
 # 频道被封或不可访问：重试没有意义，记为该错误码并写到频道上。
 CHANNEL_UNAVAILABLE_ERROR = "channel_unavailable"
 _CHANNEL_UNAVAILABLE_EXCEPTIONS = tuple(
@@ -129,6 +132,12 @@ COMMENT_STALE_LIMIT = 50
 SOURCE_ACCESS_INTERVAL_SEC = 20 * 3600
 # Pyrogram 遇到限流会在请求里自己等，不抛错也不留日志；只能靠耗时看出来
 SLOW_REQUEST_WARNING_SEC = 10.0
+
+
+def _is_monitor_batch(batch: dict) -> bool:
+    return str(batch.get("idempotency_key") or "").startswith(
+        MONITOR_BATCH_KEY_PREFIXES
+    )
 
 
 def normalize_messages(messages: Any) -> list[Any]:
@@ -232,6 +241,10 @@ class ChannelLibraryService:
         self._download_batch_tasks: dict[int, asyncio.Task[Any]] = {}
         self._download_batch_slots: Optional[asyncio.Semaphore] = None
         self._auto_retried_batch_ids: set[int] = set()
+        self.monitor_retry_delays_sec = MONITOR_RETRY_DELAYS_SEC
+        self._monitor_retry_tasks: dict[int, asyncio.Task[Any]] = {}
+        # 因限流放弃过文件的批次：这次失败不自动重试，免得多发请求
+        self._flood_failed_batch_ids: set[int] = set()
         self._upload_retry_tasks: dict[str, asyncio.Task[Any]] = {}
         self._retained_upload_reservations: dict[str, DiskReservation] = {}
         self._command_lock = threading.Lock()
@@ -323,12 +336,15 @@ class ChannelLibraryService:
                 name="channel-library-incremental-cron",
             )
             self.schedule_pending_download_batches()
+            self._resume_monitor_retries()
             with self._command_lock:
                 self._accepting_commands = True
         except BaseException:
             with self._command_lock:
                 self._accepting_commands = False
-            owned_tasks = list(self._download_batch_tasks.values())
+            owned_tasks = list(self._download_batch_tasks.values()) + list(
+                self._monitor_retry_tasks.values()
+            )
             if self.scheduler_task is not None:
                 owned_tasks.append(self.scheduler_task)
             if self.incremental_cron_task is not None:
@@ -391,7 +407,7 @@ class ChannelLibraryService:
         finally:
             owned_tasks = list(self._download_batch_tasks.values()) + list(
                 self._upload_retry_tasks.values()
-            )
+            ) + list(self._monitor_retry_tasks.values())
             if cron_task is not None:
                 owned_tasks.append(cron_task)
             for owned_task in owned_tasks:
@@ -402,6 +418,7 @@ class ChannelLibraryService:
             self._download_batch_tasks.clear()
             self._download_batch_slots = None
             self._upload_retry_tasks.clear()
+            self._monitor_retry_tasks.clear()
             self._retained_upload_reservations.clear()
             self.incremental_cron_task = None
             self._cron_wake_event = None
@@ -690,6 +707,8 @@ class ChannelLibraryService:
                     completed.exception()
                 except Exception:  # pragma: no cover - defensive task callback
                     LOGGER.exception("Channel-library upload retry failed")
+                if not self._stopping:
+                    self._plan_monitor_retry(batch)
 
         retry_task.add_done_callback(discard)
         return True
@@ -1011,10 +1030,146 @@ class ChannelLibraryService:
                 except Exception:  # pragma: no cover - defensive task callback
                     LOGGER.exception("Channel-library download task failed")
                 # 必须等这里才重试：任务已从表中摘除，新的一次才排得进去。
-                self._auto_retry_transient_batch(batch_id)
+                header = self.store.get_download_batch_header(batch_id)
+                if header is not None and _is_monitor_batch(header):
+                    self._plan_monitor_retry(header)
+                else:
+                    self._auto_retry_transient_batch(batch_id)
 
         task.add_done_callback(discard)
         return True
+
+    def _plan_monitor_retry(self, header: dict) -> None:
+        """监控批次新发生了可能自己恢复的失败时，记下下一次重试。"""
+
+        batch_id = int(header["id"])
+        flood_failed = batch_id in self._flood_failed_batch_ids
+        self._flood_failed_batch_ids.discard(batch_id)
+        if self._stopping or self.owner_loop is None or flood_failed:
+            return
+        if not _is_monitor_batch(header):
+            return
+        batch = self.store.get_download_batch(batch_id)
+        if batch is None or not self._is_recoverable_failure(batch):
+            return
+        due = self.store.plan_monitor_retry(batch_id, self.monitor_retry_delays_sec)
+        if due is not None:
+            self._arm_monitor_retry(batch_id, due)
+
+    def _is_recoverable_failure(self, batch: dict) -> bool:
+        """只认网络、超时这类：取消息失败，或有文件下载失败、上传失败。"""
+
+        if batch["status"] not in RETRYABLE_DOWNLOAD_BATCH_STATUSES:
+            return False
+        task = self.task_store.get_task(batch["task_id"])
+        if task is not None and task.status == TaskStatus.CANCELLED:
+            return False
+        failed = [
+            package
+            for package in batch["packages"]
+            # 上传失败的包不在重下范围里，单独算上，只走重传
+            if package["status"]
+            in RETRYABLE_DOWNLOAD_ATTEMPT_STATUSES | {"upload_failed"}
+        ]
+        for package in failed:
+            error = package.get("last_error")
+            if error == "telegram_refetch_failed":
+                continue
+            if error not in {"download_failed", "upload_failed"} or task is None:
+                return False
+            wanted = (
+                FileStatus.UPLOAD_FAILED
+                if package["status"] == "upload_failed"
+                else FileStatus.FAILED
+            )
+            keys = (
+                str(item.get("source_message_id") or item["message_id"])
+                for item in package["items"]
+            )
+            if not any(
+                key in task.files and task.files[key].status == wanted for key in keys
+            ):
+                return False
+        return bool(failed)
+
+    def _resume_monitor_retries(self) -> None:
+        """重启后只接着做已经记下的重试；没有记录的旧失败不动。"""
+
+        for batch_id, due in self.store.list_pending_monitor_retries():
+            self._arm_monitor_retry(batch_id, due)
+
+    def _arm_monitor_retry(self, batch_id: int, due: float) -> None:
+        existing = self._monitor_retry_tasks.get(batch_id)
+        if existing is not None and not existing.done():
+            return
+        self._monitor_retry_tasks[batch_id] = self.owner_loop.create_task(
+            self._run_monitor_retry(batch_id, due),
+            name=f"channel-library-monitor-retry-{batch_id}",
+        )
+
+    async def _run_monitor_retry(self, batch_id: int, due: float) -> None:
+        try:
+            while True:
+                # 扫描碰到的限流还没过期时一起等
+                limited_until = max(
+                    self._flood_until, self.store.next_rate_limit_deadline() or 0.0
+                )
+                wait = max(due, limited_until) - time.time()
+                if wait <= 0:
+                    break
+                await asyncio.sleep(wait)
+        finally:
+            self._monitor_retry_tasks.pop(batch_id, None)
+        try:
+            await self._retry_monitor_batch(batch_id)
+        except Exception:  # noqa: BLE001 - 一个坏批次不能影响别的
+            LOGGER.exception("Keyword monitor auto retry failed for batch %s", batch_id)
+
+    async def _retry_monitor_batch(self, batch_id: int) -> None:
+        # 先记成做过：宁可少试一次，也不能超过次数
+        self.store.finish_monitor_retry(batch_id)
+        batch = self.store.get_download_batch(batch_id)
+        if (
+            batch is None
+            or batch["status"] not in RETRYABLE_DOWNLOAD_BATCH_STATUSES
+            or not self.store.monitor_batch_still_wanted(batch_id)
+        ):
+            return
+        package_ids = [int(package["package_id"]) for package in batch["packages"]]
+        if not self.store.without_excluded_packages(batch_id, package_ids):
+            return
+        task_id = str(batch["task_id"])
+        task = self.task_store.get_task(task_id)
+        files = list(task.files.values()) if task is not None else []
+        if task is not None and task.status == TaskStatus.CANCELLED:
+            return
+        # 人工清掉了上传失败的本地文件，就是不要这次上传了
+        if any(item.error == "upload_source_removed" for item in files):
+            return
+        LOGGER.warning("Keyword monitor auto retry for batch %s", batch_id)
+        # 本地文件还在的上传失败只重传，不重下
+        if any(
+            item.status == FileStatus.UPLOAD_FAILED
+            and item.save_path
+            and os.path.isfile(item.save_path)
+            for item in files
+        ):
+            if getattr(self.app.cloud_drive_config, "enable_upload_file", False):
+                await self._schedule_upload_retry_command(task_id)
+            return
+        for package_id in package_ids:
+            reservation = self._retained_upload_reservations.pop(
+                f"{batch_id}:{package_id}", None
+            )
+            if reservation is not None:
+                await reservation.release()
+        if task is not None:
+            await self._schedule_download_retry_command(task_id)
+            return
+        retried = self.store.retry_download_batch(batch_id)
+        if retried is not None:
+            self._dispatch_download_batch_task(retried)
+            self._schedule_download_batch_owned(batch_id)
 
     def dispatch_pending_batches(self) -> list[dict]:
         """Replay committed outbox rows into the persistent Web task store."""
@@ -1845,6 +2000,10 @@ class ChannelLibraryService:
                         batch, attempt_packages[attempt_id]
                     )
                 else:
+                    if set(
+                        getattr(node, "flood_gave_up_message_ids", ())
+                    ) & set(message_results):
+                        self._flood_failed_batch_ids.add(batch_id)
                     last_error = _package_error_code(status)
                     if status in {"failed", "not_found"}:
                         self._cleanup_package_local_files(

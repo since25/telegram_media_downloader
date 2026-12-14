@@ -254,7 +254,8 @@ EOF
 
 包被判失败后就永久停在那里，只能人工重新发起。
 
-现在 `_auto_retry_transient_batch()` 会在批次任务结束时自动重来一次：
+现在 `_auto_retry_transient_batch()` 会在批次任务结束时自动重来一次（关键词监控批次不走这条，改为
+延时 3 次，见 `web-control-console.md`）：
 
 - 只认 `TRANSIENT_DOWNLOAD_ERROR_CODES`
   （`telegram_refetch_failed`、`download_failed`）这两种网络类原因；

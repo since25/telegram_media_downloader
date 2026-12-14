@@ -127,6 +127,11 @@ DOWNLOAD_ERROR_CODES = frozenset(
         "channel_unavailable",
     }
 )
+# 监控批次的自动重试计划记在 channel_package_auto_download_triggers 里：
+# rule_key 是「前缀:批次:第几次」，created_at 是到点时间，matched_keywords 是下面两个状态。
+MONITOR_RETRY_PREFIX = "auto-retry:"
+MONITOR_RETRY_PENDING = "pending"
+MONITOR_RETRY_DONE = "done"
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 200
 SQLITE_MAX_INTEGER = 2**63 - 1
@@ -199,6 +204,25 @@ def _normalize_title(value: object) -> str:
     if value is None:
         return ""
     return unicodedata.normalize("NFKC", str(value)).casefold()
+
+
+def _monitor_matches(group: dict, title: str) -> list[str]:
+    """监控组在这个标题上命中的关键词；不满足必含词或踩了黑名单时为空。"""
+
+    normalized_title = _normalize_title(title)
+    if not all(
+        _normalize_title(value) in normalized_title
+        for value in group["required_keywords"]
+    ) or any(
+        _normalize_title(value) in normalized_title
+        for value in group["blacklist_keywords"]
+    ):
+        return []
+    return [
+        value
+        for value in group["match_keywords"]
+        if _normalize_title(value) in normalized_title
+    ]
 
 
 def _safe_download_error_code(
@@ -2369,6 +2393,101 @@ class ChannelLibraryStore(PackageCoverMixin):
             ).fetchall()
         return [str(row["task_id"]) for row in rows]
 
+    def plan_monitor_retry(
+        self, batch_id: int, delays: Sequence[float], now: Optional[float] = None
+    ) -> Optional[float]:
+        """给失败的监控批次记下一次重试，返回到点时间；已排着或次数用完返回 None。"""
+
+        now = time.time() if now is None else now
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            attempts = connection.execute(
+                "SELECT matched_keywords FROM channel_package_auto_download_triggers "
+                "WHERE batch_id = ? AND rule_key LIKE ?",
+                (batch_id, f"{MONITOR_RETRY_PREFIX}%"),
+            ).fetchall()
+            if len(attempts) >= len(delays) or any(
+                row["matched_keywords"] == MONITOR_RETRY_PENDING for row in attempts
+            ):
+                return None
+            package = connection.execute(
+                "SELECT library_id, package_id, package_revision "
+                "FROM channel_download_batch_packages WHERE batch_id = ? "
+                "ORDER BY ordinal LIMIT 1",
+                (batch_id,),
+            ).fetchone()
+            if package is None:
+                return None
+            due = now + delays[len(attempts)]
+            connection.execute(
+                """
+                INSERT INTO channel_package_auto_download_triggers (
+                    library_id, package_id, package_revision, rule_key,
+                    matched_keywords, batch_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    package["library_id"],
+                    package["package_id"],
+                    package["package_revision"],
+                    f"{MONITOR_RETRY_PREFIX}{batch_id}:{len(attempts) + 1}",
+                    MONITOR_RETRY_PENDING,
+                    batch_id,
+                    due,
+                ),
+            )
+        return due
+
+    def list_pending_monitor_retries(self) -> list[tuple[int, float]]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT batch_id, created_at "
+                "FROM channel_package_auto_download_triggers "
+                "WHERE rule_key LIKE ? AND matched_keywords = ? ORDER BY created_at",
+                (f"{MONITOR_RETRY_PREFIX}%", MONITOR_RETRY_PENDING),
+            ).fetchall()
+        return [(int(row["batch_id"]), float(row["created_at"])) for row in rows]
+
+    def finish_monitor_retry(self, batch_id: int) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE channel_package_auto_download_triggers "
+                "SET matched_keywords = ? "
+                "WHERE batch_id = ? AND rule_key LIKE ? AND matched_keywords = ?",
+                (
+                    MONITOR_RETRY_DONE,
+                    batch_id,
+                    f"{MONITOR_RETRY_PREFIX}%",
+                    MONITOR_RETRY_PENDING,
+                ),
+            )
+
+    def monitor_batch_still_wanted(self, batch_id: int) -> bool:
+        """命中它的监控组还启用、关键词还匹配，且之后没有别的下载接手这个包。"""
+
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT h.group_id, p.title
+                FROM keyword_monitor_history AS h
+                JOIN channel_download_batches AS b ON b.id = h.batch_id
+                JOIN channel_packages AS p ON p.id = h.package_id
+                WHERE h.batch_id = ?
+                  AND p.boundary_status != 'superseded'
+                  AND p.last_download_task_id = b.task_id
+                """,
+                (batch_id,),
+            ).fetchall()
+        for row in rows:
+            group = self.get_keyword_monitor_group(int(row["group_id"]))
+            if (
+                group is not None
+                and group["enabled"]
+                and _monitor_matches(group, row["title"])
+            ):
+                return True
+        return False
+
     def list_keyword_monitor_candidates(self, group_id: int) -> list[dict]:
         """Return cross-channel stable packages matching one monitor group."""
 
@@ -2377,10 +2496,7 @@ class ChannelLibraryStore(PackageCoverMixin):
             raise KeyError(f"Keyword monitor group {group_id} does not exist")
         if not group["enabled"]:
             return []
-        required = [_normalize_title(value) for value in group["required_keywords"]]
-        matches = [_normalize_title(value) for value in group["match_keywords"]]
-        blacklist = [_normalize_title(value) for value in group["blacklist_keywords"]]
-        if not matches:
+        if not group["match_keywords"]:
             return []
         with self.connect() as connection:
             rows = connection.execute(
@@ -2410,18 +2526,11 @@ class ChannelLibraryStore(PackageCoverMixin):
             ).fetchall()
         candidates = []
         for row in rows:
-            normalized_title = _normalize_title(row["title"])
-            if not all(keyword in normalized_title for keyword in required):
-                continue
-            matched = [keyword for keyword in matches if keyword in normalized_title]
-            if not matched or any(keyword in normalized_title for keyword in blacklist):
+            matched = _monitor_matches(group, row["title"])
+            if not matched:
                 continue
             item = dict(row)
-            item["matched_keywords"] = [
-                original
-                for original in group["match_keywords"]
-                if _normalize_title(original) in matched
-            ]
+            item["matched_keywords"] = matched
             candidates.append(item)
         return candidates
 
