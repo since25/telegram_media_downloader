@@ -91,9 +91,13 @@ def os_get_file_size(file: str) -> int:
     return 0
 
 
+# 配置和数据文件放进每个进程独有的临时目录，并行跑时互不干扰；进程退出时自动删除
+TEST_CONFIG_DIR = tempfile.TemporaryDirectory()
+
+
 def rest_app(conf: dict):
-    config_test = os.path.join(os.path.abspath("."), "config_test.yaml")
-    data_test = os.path.join(os.path.abspath("."), "data_test.yaml")
+    config_test = os.path.join(TEST_CONFIG_DIR.name, "config_test.yaml")
+    data_test = os.path.join(TEST_CONFIG_DIR.name, "data_test.yaml")
     if os.path.exists(config_test):
         os.remove(config_test)
     if os.path.exists(data_test):
@@ -121,8 +125,8 @@ def rest_app(conf: dict):
     app.max_concurrent_transmissions: int = 1
     app.web_host: str = "localhost"
     app.web_port: int = 5000
-    app.config_file = "config_test.yaml"
-    app.app_data_file = "data_test.yaml"
+    app.config_file = config_test
+    app.app_data_file = data_test
     app.config = conf
     app.assign_config(conf)
     app.assign_app_data(conf)

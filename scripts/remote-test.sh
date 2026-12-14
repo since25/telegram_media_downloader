@@ -2,7 +2,7 @@
 # 把当前工作区（含未提交改动）同步到远程测试机，在那里跑 pytest，只把结果摘要带回本机。
 #
 # 用法：
-#   scripts/remote-test.sh                  # 全量：pytest tests -q（串行）
+#   scripts/remote-test.sh                  # 全量：pytest tests -q -n 16（并行）
 #   scripts/remote-test.sh [pytest 参数...]  # 参数原样传给 pytest
 #
 # 测试机由 pick-test-host 选（优先 ubuntu-wg，不可用回退 spark）；本机找不到这个工具时用 ubuntu-wg。
@@ -11,7 +11,8 @@
 # Spark 上开跑前用 pick-test-host --lock 占用整机（退出码 6 别人占着、7 内存不够，都是没开跑），
 # 整趟（含装依赖）放进 systemd scope 限内存 MEM_G GiB（实测全量加装依赖峰值约 0.8 GiB）。
 #
-# 默认串行：两个测试文件在同一目录删写同名的 config_test.yaml，并行会偶发失败。
+# 全量默认并行（pytest-xdist，只装在远程测试环境）；传了参数就按参数跑，要并行自己加 -n。
+# 新测试要写文件时用各自的临时目录，不能写仓库目录里的固定文件名。
 #
 # 只同步 git 跟踪和未忽略的文件，密钥、session、本地配置、数据和下载目录不传。
 # 远程目录 ~/ci/telegram_media_downloader/<工作区目录名>/{src,venv,logs}，同一工作区一次只跑一趟。
@@ -145,7 +146,7 @@ if [ "$TMP_BASE" != - ]; then
   export TMPDIR="$RUN_TMP"
 fi
 
-[ $# -eq 0 ] && set -- tests -q
+[ $# -eq 0 ] && set -- tests -q -n 16
 echo "=== pytest $*（TMPDIR=${TMPDIR:-默认}）" >>"$LOG"
 # 测试放进单独的进程组（set -m），好在中断时整组结束
 set -m

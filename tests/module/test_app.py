@@ -158,15 +158,6 @@ def test_runtime_resources_close_executor_and_loop_once():
 
 
 class AppTestCase(unittest.TestCase):
-    @classmethod
-    def tearDownClass(cls):
-        config_test = os.path.join(os.path.abspath("."), "config_test.yaml")
-        data_test = os.path.join(os.path.abspath("."), "data_test.yaml")
-        if os.path.exists(config_test):
-            os.remove(config_test)
-        if os.path.exists(data_test):
-            os.remove(data_test)
-
     def test_app(self):
         app = Application("", "")
         self.assertEqual(app.save_path, os.path.join(os.path.abspath("."), "downloads"))
@@ -208,21 +199,22 @@ class AppTestCase(unittest.TestCase):
 
     @mock.patch("module.app.atomic_write_yaml_pair")
     def test_update_config(self, mock_atomic_write_pair):
-        app = Application("", "")
-        app.config_file = "config_test.yaml"
-        app.app_data_file = "data_test.yaml"
-        app.config["chat"] = [{"chat_id": 123, "last_read_message_id": 0}]
-        app.update_config()
-        self.assertEqual(mock_atomic_write_pair.call_count, 1)
-        self.assertEqual(
-            mock_atomic_write_pair.call_args.args[:4],
-            (
-                module.app.Path("config_test.yaml"),
-                app.config,
-                module.app.Path("data_test.yaml"),
-                app.app_data,
-            ),
-        )
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            app = Application("", "")
+            app.config_file = os.path.join(tmp_dir, "config_test.yaml")
+            app.app_data_file = os.path.join(tmp_dir, "data_test.yaml")
+            app.config["chat"] = [{"chat_id": 123, "last_read_message_id": 0}]
+            app.update_config()
+            self.assertEqual(mock_atomic_write_pair.call_count, 1)
+            self.assertEqual(
+                mock_atomic_write_pair.call_args.args[:4],
+                (
+                    module.app.Path(app.config_file),
+                    app.config,
+                    module.app.Path(app.app_data_file),
+                    app.app_data,
+                ),
+            )
 
     @mock.patch("module.app.atomic_write_yaml_pair")
     def test_update_config_serializes_concurrent_writes(

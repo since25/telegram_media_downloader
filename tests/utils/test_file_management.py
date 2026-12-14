@@ -13,7 +13,10 @@ from utils.file_management import get_next_name, manage_duplicate_file
 
 class FileManagementTestCase(unittest.TestCase):
     def setUp(self):
-        self.this_dir = os.path.dirname(os.path.abspath(__file__))
+        # 每个用例独立的临时目录，并行跑时不抢同名文件
+        tmp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp_dir.cleanup)
+        self.this_dir = tmp_dir.name
         self.test_file = os.path.join(self.this_dir, "file-test.txt")
         self.test_file_copy_1 = os.path.join(self.this_dir, "file-test-copy1.txt")
         self.test_file_copy_2 = os.path.join(self.this_dir, "file-test-copy2.txt")
@@ -34,7 +37,3 @@ class FileManagementTestCase(unittest.TestCase):
 
         result1 = manage_duplicate_file(self.test_file_copy_1)
         self.assertEqual(result1, self.test_file_copy_1)
-
-    def tearDown(self):
-        os.remove(self.test_file)
-        os.remove(self.test_file_copy_1)

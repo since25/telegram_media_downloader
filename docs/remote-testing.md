@@ -34,7 +34,9 @@ scripts/remote-test.sh tests/module/test_web.py -q       # 参数原样传给 py
   只改远端的临时副本，仓库里的依赖文件不变。
 - 只同步 git 跟踪和未忽略的文件（含未提交改动），密钥、session、本地配置、数据和下载目录不传。
 
-## 为什么默认串行
+## 全量默认并行
 
-`tests/test_media_downloader.py` 和 `tests/module/test_app.py` 在当前目录删写同名的 `config_test.yaml`，
-并行时偶发失败。远端装了 `pytest-xdist`（不进项目依赖），只跑不相关的部分用例时可以自己加 `-n 16`。
+不带参数时跑 `pytest tests -q -n 16`。`pytest-xdist` 只装在远程测试环境，不进项目依赖。
+传了参数就原样传给 pytest，需要并行时自己加 `-n 16`。
+
+并行要求用例之间不共享文件：要写文件就用各自的临时目录，不写仓库目录里的固定文件名。
